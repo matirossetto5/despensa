@@ -357,6 +357,57 @@ async function submitOnboard(e, kind) {
   }
 }
 
+/** Desde Ajustes: cambiar a otra despensa con su código. */
+async function joinOtherHousehold(e) {
+  e.preventDefault();
+  const f = e.target;
+  const btn = f.querySelector('[type=submit]');
+  const code = f.elements.code.value.toUpperCase().replace(/[^A-Z0-9]/g, '');
+  if (code.length !== 8) return toast('El código tiene 8 caracteres (ej: ABCD-EFGH).');
+  if (code === state.hid) return toast('Ya estás en esa despensa.');
+  const oldHid = state.hid;
+  const oldCode = `${oldHid.slice(0, 4)}-${oldHid.slice(4)}`;
+  const alone = (state.household?.members || []).length <= 1;
+  if (!confirm(`¿Pasarte a la otra despensa? Vas a salir de “${state.household?.name || 'esta'}”.\n\n`
+    + (alone ? `Sos la única persona: los datos no se borran, pero solo se puede volver con el código ${oldCode}. Anotalo antes.`
+      : `Los demás la siguen usando. Para volver vas a necesitar el código ${oldCode}.`))) return;
+  btn.disabled = true;
+  try {
+    const hid = await be.joinHousehold(state.user, code);
+    // Ya estás en la nueva: salir de la anterior. Si falla (p. ej. sin conexión) no frena el cambio.
+    be.removeMember(state.user, oldHid).catch((err) => console.warn('No se pudo salir de la despensa anterior', err));
+    stopWatching();
+    enterHousehold(hid);
+    toast('Te uniste a la despensa.');
+  } catch (ex) {
+    toast({
+      'not-found': 'No existe una despensa con ese código.',
+      'permission-denied': 'No se pudo unir. Puede que la despensa ya esté completa.',
+      unavailable: 'Sin conexión. Probá de nuevo.',
+    }[ex?.code] || 'No se pudo completar. Probá de nuevo.');
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+async function leaveHousehold() {
+  const code = `${state.hid.slice(0, 4)}-${state.hid.slice(4)}`;
+  const alone = (state.household?.members || []).length <= 1;
+  const msg = alone
+    ? `¿Salir de “${state.household?.name || 'esta despensa'}”?\n\nSos la única persona: los datos no se borran, pero solo se puede volver a entrar con el código ${code}. Anotalo antes de salir.`
+    : `¿Salir de “${state.household?.name || 'esta despensa'}”?\n\nLos demás la siguen usando. Para volver vas a necesitar el código ${code}.`;
+  if (!confirm(msg)) return;
+  try {
+    await be.leaveHousehold(state.user, state.hid);
+  } catch (ex) {
+    return toast(ex?.code === 'unavailable' ? 'Sin conexión. Probá de nuevo.' : 'No se pudo salir. Probá de nuevo.');
+  }
+  localStorage.removeItem('hid:' + state.user.uid);
+  stopWatching();
+  show('onboard');
+  toast('Saliste de la despensa.');
+}
+
 /* =========================================================================
    Eventos fijos
    ========================================================================= */
@@ -1187,6 +1238,13 @@ function renderSettings() {
             onclick: () => navigator.share({ text: `Sumate a nuestra despensa con el código ${code}: ${location.origin}${location.pathname}` }).catch(() => {}),
           }, icon('share', 18)) : null)),
       setting('Integrantes', Object.values(hh.memberNames || {}).join(', ') || '—', null),
+      h('form', { class: 'setting', style: 'flex-wrap:wrap', onsubmit: joinOtherHousehold },
+        h('div', { class: 'label' }, h('b', {}, 'Unirme a otra despensa'), h('small', {}, 'Pegá el código que te pasó la otra persona.')),
+        h('div', { class: 'inline', style: 'align-items:center;width:100%' },
+          h('input', { type: 'text', name: 'code', class: 'code', placeholder: 'ABCD-EFGH', autocapitalize: 'characters', autocomplete: 'off', style: 'flex:1;min-width:0;font-size:15px', required: true }),
+          h('button', { class: 'btn', type: 'submit' }, 'Unirme'))),
+      setting('Salir de esta despensa', 'Dejás de verla. Podés volver con el código.',
+        h('button', { class: 'btn', onclick: leaveHousehold }, icon('logout', 16), 'Salir')),
     ]),
     group('Alertas', [
       setting('Stock mínimo por defecto', 'Se propone al cargar un producto nuevo. Cada producto puede tener el suyo.',

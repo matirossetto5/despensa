@@ -86,6 +86,8 @@ export function createBackend() {
     getUserDoc: async () => ({ householdId: db.household.id }),
     createHousehold: async () => db.household.id,
     joinHousehold: async () => db.household.id,
+    leaveHousehold: async () => {},
+    removeMember: async () => {},
 
     watchHousehold: (_hid, cb) => sub(() => cb(structuredClone(db.household))),
     updateHousehold: (_hid, patch) => { db.household = { ...db.household, ...patch }; persist(); },

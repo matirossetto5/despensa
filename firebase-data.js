@@ -7,7 +7,7 @@ import {
 } from 'https://www.gstatic.com/firebasejs/12.6.0/firebase-auth.js';
 import {
   initializeFirestore, getFirestore, persistentLocalCache, persistentMultipleTabManager,
-  doc, collection, getDoc, setDoc, updateDoc, deleteDoc, onSnapshot, arrayUnion, increment, deleteField,
+  doc, collection, getDoc, setDoc, updateDoc, deleteDoc, onSnapshot, arrayUnion, arrayRemove, increment, deleteField,
 } from 'https://www.gstatic.com/firebasejs/12.6.0/firebase-firestore.js';
 import { DEFAULT_SETTINGS } from './config.js';
 
@@ -64,6 +64,13 @@ export function createBackend(config, onError) {
       await updateDoc(ref, { members: arrayUnion(user.uid), [`memberNames.${user.uid}`]: user.name });
       await setDoc(doc(db, 'users', user.uid), { name: user.name, email: user.email, householdId: code }, { merge: true });
       return code;
+    },
+    /** Saca al usuario de la lista de integrantes (sin tocar a qué despensa apunta su perfil). */
+    removeMember: (user, hid) =>
+      updateDoc(doc(db, 'households', hid), { members: arrayRemove(user.uid), [`memberNames.${user.uid}`]: deleteField() }),
+    async leaveHousehold(user, hid) {
+      await this.removeMember(user, hid);
+      await setDoc(doc(db, 'users', user.uid), { householdId: null }, { merge: true });
     },
 
     watchHousehold: (hid, cb, onErr) =>
