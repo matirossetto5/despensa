@@ -357,6 +357,32 @@ async function submitOnboard(e, kind) {
   }
 }
 
+/** Desde Ajustes: cambiar a otra despensa con su código. */
+async function joinOtherHousehold(e) {
+  e.preventDefault();
+  const f = e.target;
+  const btn = f.querySelector('[type=submit]');
+  const code = f.elements.code.value.toUpperCase().replace(/[^A-Z0-9]/g, '');
+  if (code.length !== 8) return toast('El código tiene 8 caracteres (ej: ABCD-EFGH).');
+  if (code === state.hid) return toast('Ya estás en esa despensa.');
+  if (!confirm('¿Pasarte a la otra despensa? Vas a dejar de ver esta (sus datos no se borran).')) return;
+  btn.disabled = true;
+  try {
+    const hid = await be.joinHousehold(state.user, code);
+    stopWatching();
+    enterHousehold(hid);
+    toast('Te uniste a la despensa.');
+  } catch (ex) {
+    toast({
+      'not-found': 'No existe una despensa con ese código.',
+      'permission-denied': 'No se pudo unir. Puede que la despensa ya esté completa.',
+      unavailable: 'Sin conexión. Probá de nuevo.',
+    }[ex?.code] || 'No se pudo completar. Probá de nuevo.');
+  } finally {
+    btn.disabled = false;
+  }
+}
+
 /* =========================================================================
    Eventos fijos
    ========================================================================= */
@@ -1187,6 +1213,11 @@ function renderSettings() {
             onclick: () => navigator.share({ text: `Sumate a nuestra despensa con el código ${code}: ${location.origin}${location.pathname}` }).catch(() => {}),
           }, icon('share', 18)) : null)),
       setting('Integrantes', Object.values(hh.memberNames || {}).join(', ') || '—', null),
+      h('form', { class: 'setting', style: 'flex-wrap:wrap', onsubmit: joinOtherHousehold },
+        h('div', { class: 'label' }, h('b', {}, 'Unirme a otra despensa'), h('small', {}, 'Pegá el código que te pasó la otra persona.')),
+        h('div', { class: 'inline', style: 'align-items:center;width:100%' },
+          h('input', { type: 'text', name: 'code', class: 'code', placeholder: 'ABCD-EFGH', autocapitalize: 'characters', autocomplete: 'off', style: 'flex:1;min-width:0;font-size:15px', required: true }),
+          h('button', { class: 'btn', type: 'submit' }, 'Unirme'))),
     ]),
     group('Alertas', [
       setting('Stock mínimo por defecto', 'Se propone al cargar un producto nuevo. Cada producto puede tener el suyo.',
