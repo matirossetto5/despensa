@@ -7,7 +7,7 @@ import {
 } from 'https://www.gstatic.com/firebasejs/12.6.0/firebase-auth.js';
 import {
   initializeFirestore, getFirestore, persistentLocalCache, persistentMultipleTabManager,
-  doc, collection, getDoc, setDoc, updateDoc, deleteDoc, onSnapshot, arrayUnion, increment, deleteField,
+  doc, collection, getDoc, setDoc, updateDoc, deleteDoc, onSnapshot, arrayUnion, arrayRemove, increment, deleteField,
 } from 'https://www.gstatic.com/firebasejs/12.6.0/firebase-firestore.js';
 import { DEFAULT_SETTINGS } from './config.js';
 
@@ -64,6 +64,10 @@ export function createBackend(config, onError) {
       await updateDoc(ref, { members: arrayUnion(user.uid), [`memberNames.${user.uid}`]: user.name });
       await setDoc(doc(db, 'users', user.uid), { name: user.name, email: user.email, householdId: code }, { merge: true });
       return code;
+    },
+    async leaveHousehold(user, hid) {
+      await updateDoc(doc(db, 'households', hid), { members: arrayRemove(user.uid), [`memberNames.${user.uid}`]: deleteField() });
+      await setDoc(doc(db, 'users', user.uid), { householdId: null }, { merge: true });
     },
 
     watchHousehold: (hid, cb, onErr) =>

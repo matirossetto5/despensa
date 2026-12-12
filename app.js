@@ -383,6 +383,24 @@ async function joinOtherHousehold(e) {
   }
 }
 
+async function leaveHousehold() {
+  const code = `${state.hid.slice(0, 4)}-${state.hid.slice(4)}`;
+  const alone = (state.household?.members || []).length <= 1;
+  const msg = alone
+    ? `¿Salir de “${state.household?.name || 'esta despensa'}”?\n\nSos la única persona: los datos no se borran, pero solo se puede volver a entrar con el código ${code}. Anotalo antes de salir.`
+    : `¿Salir de “${state.household?.name || 'esta despensa'}”?\n\nLos demás la siguen usando. Para volver vas a necesitar el código ${code}.`;
+  if (!confirm(msg)) return;
+  try {
+    await be.leaveHousehold(state.user, state.hid);
+  } catch (ex) {
+    return toast(ex?.code === 'unavailable' ? 'Sin conexión. Probá de nuevo.' : 'No se pudo salir. Probá de nuevo.');
+  }
+  localStorage.removeItem('hid:' + state.user.uid);
+  stopWatching();
+  show('onboard');
+  toast('Saliste de la despensa.');
+}
+
 /* =========================================================================
    Eventos fijos
    ========================================================================= */
@@ -1218,6 +1236,8 @@ function renderSettings() {
         h('div', { class: 'inline', style: 'align-items:center;width:100%' },
           h('input', { type: 'text', name: 'code', class: 'code', placeholder: 'ABCD-EFGH', autocapitalize: 'characters', autocomplete: 'off', style: 'flex:1;min-width:0;font-size:15px', required: true }),
           h('button', { class: 'btn', type: 'submit' }, 'Unirme'))),
+      setting('Salir de esta despensa', 'Dejás de verla. Podés volver con el código.',
+        h('button', { class: 'btn', onclick: leaveHousehold }, icon('logout', 16), 'Salir')),
     ]),
     group('Alertas', [
       setting('Stock mínimo por defecto', 'Se propone al cargar un producto nuevo. Cada producto puede tener el suyo.',
