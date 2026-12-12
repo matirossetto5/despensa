@@ -365,10 +365,17 @@ async function joinOtherHousehold(e) {
   const code = f.elements.code.value.toUpperCase().replace(/[^A-Z0-9]/g, '');
   if (code.length !== 8) return toast('El código tiene 8 caracteres (ej: ABCD-EFGH).');
   if (code === state.hid) return toast('Ya estás en esa despensa.');
-  if (!confirm('¿Pasarte a la otra despensa? Vas a dejar de ver esta (sus datos no se borran).')) return;
+  const oldHid = state.hid;
+  const oldCode = `${oldHid.slice(0, 4)}-${oldHid.slice(4)}`;
+  const alone = (state.household?.members || []).length <= 1;
+  if (!confirm(`¿Pasarte a la otra despensa? Vas a salir de “${state.household?.name || 'esta'}”.\n\n`
+    + (alone ? `Sos la única persona: los datos no se borran, pero solo se puede volver con el código ${oldCode}. Anotalo antes.`
+      : `Los demás la siguen usando. Para volver vas a necesitar el código ${oldCode}.`))) return;
   btn.disabled = true;
   try {
     const hid = await be.joinHousehold(state.user, code);
+    // Ya estás en la nueva: salir de la anterior. Si falla (p. ej. sin conexión) no frena el cambio.
+    be.removeMember(state.user, oldHid).catch((err) => console.warn('No se pudo salir de la despensa anterior', err));
     stopWatching();
     enterHousehold(hid);
     toast('Te uniste a la despensa.');

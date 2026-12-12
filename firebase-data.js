@@ -65,8 +65,11 @@ export function createBackend(config, onError) {
       await setDoc(doc(db, 'users', user.uid), { name: user.name, email: user.email, householdId: code }, { merge: true });
       return code;
     },
+    /** Saca al usuario de la lista de integrantes (sin tocar a qué despensa apunta su perfil). */
+    removeMember: (user, hid) =>
+      updateDoc(doc(db, 'households', hid), { members: arrayRemove(user.uid), [`memberNames.${user.uid}`]: deleteField() }),
     async leaveHousehold(user, hid) {
-      await updateDoc(doc(db, 'households', hid), { members: arrayRemove(user.uid), [`memberNames.${user.uid}`]: deleteField() });
+      await this.removeMember(user, hid);
       await setDoc(doc(db, 'users', user.uid), { householdId: null }, { merge: true });
     },
 
