@@ -1,0 +1,7 @@
+# Carpeta que arma publicar.ps1 (se regenera)
+publicar/
+# Caché de Firebase CLI
+.firebase/
+*.log
+node_modules/
+.claude/settings.local.json

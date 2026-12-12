@@ -1,0 +1,1805 @@
+import { firebaseConfig, DEFAULT_SETTINGS, UNITS } from './config.js';
+import { icon, hydrateIcons } from './icons.js';
+
+/* =========================================================================
+   Utilidades
+   ========================================================================= */
+const $ = (sel, root = document) => root.querySelector(sel);
+const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
+
+/** Crea elementos DOM sin innerHTML (lo que escribe el usuario nunca se interpreta como HTML). */
+function h(tag, props = {}, ...kids) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(props || {})) {
+    if (v == null || v === false) continue;
+    if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
+    else if (k === 'class') el.className = v;
+    else if (k === 'value') el.value = v;
+    else el.setAttribute(k, v === true ? '' : v);
+  }
+  for (const c of kids.flat()) {
+    if (c == null || c === false || c === '') continue;
+    el.append(c.nodeType ? c : document.createTextNode(String(c)));
+  }
+  return el;
+}
+
+const round = (n) => Math.round(n * 1000) / 1000;
+const num = (s) => { const n = parseFloat(String(s).replace(',', '.')); return Number.isFinite(n) ? n : 0; };
+const fmtNum = (n) => Number(n).toLocaleString('es-AR', { maximumFractionDigits: 2 });
+const norm = (s) => (s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().trim();
+const toISO = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+const addDaysISO = (n) => { const d = new Date(); d.setDate(d.getDate() + n); return toISO(d); };
+const fmtDate = (iso) => { const [y, m, d] = iso.split('-'); return `${d}/${m}/${y.slice(2)}`; };
+const step = (unit) => UNITS[unit] ?? 1;
+
+function daysUntil(iso) {
+  if (!iso) return null;
+  const [y, m, d] = iso.split('-').map(Number);
+  const today = new Date(); today.setHours(0, 0, 0, 0);
+  return Math.round((new Date(y, m - 1, d) - today) / 86400000);
+}
+
+function timeAgo(ts) {
+  if (!ts) return '';
+  const min = (Date.now() - ts) / 60000;
+  if (min < 1) return 'recién';
+  if (min < 60) return `hace ${Math.floor(min)} min`;
+  if (min < 1440) return `hace ${Math.floor(min / 60)} h`;
+  if (min < 43200) return `hace ${Math.floor(min / 1440)} d`;
+  return new Date(ts).toLocaleDateString('es-AR');
+}
+
+let toastTimer;
+function toast(msg, actionLabel, onAction) {
+  const t = $('#toast');
+  t.replaceChildren(h('span', {}, msg));
+  if (actionLabel) t.append(h('button', { onclick: () => { t.hidden = true; onAction(); } }, actionLabel));
+  t.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { t.hidden = true; }, actionLabel ? 5000 : 2600);
+}
+
+/* =========================================================================
+   Estado y backend
+   ========================================================================= */
+const state = {
+  user: null,
+  hid: null,
+  household: null,
+  products: [],
+  shopping: [],
+  purchases: [],        // compras registradas (con precio opcional)
+  thumbs: new Map(),    // clave del producto -> miniatura
+  photoDraft: undefined, // foto elegida en el formulario: undefined = sin cambios, null = quitar
+  spendMonth: null,     // mes que se ve en Gastos ('AAAA-MM')
+  loaded: false,
+  unsubs: [],
+  tab: 'inventory',
+  status: 'all',        // filtro del resumen: all | expired | soon | low
+  loc: '',              // filtro por ubicación
+  q: '',
+  sort: localStorage.getItem('sort') || 'location',
+  editing: null,
+  pendingName: null,
+};
+
+/** Ajustes de la despensa (compartidos entre los integrantes). */
+const S = () => ({ ...DEFAULT_SETTINGS, ...(state.household?.settings || {}) });
+
+const isOut = (p) => Number(p.quantity) <= 0;
+const isLow = (p) => Number(p.minStock) > 0 && Number(p.quantity) < Number(p.minStock);
+const isExpired = (p) => { const d = daysUntil(p.expiry); return d != null && d < 0 && !isOut(p); };
+const isSoon = (p) => { const d = daysUntil(p.expiry); return d != null && d >= 0 && d <= S().expiryWarnDays && !isOut(p); };
+/** Redondea hacia arriba al paso de la unidad (ej: de a 0,5 kg). */
+const ceilStep = (n, unit) => round(Math.ceil(round(n / step(unit))) * step(unit));
+/** Cuánto comprar: llevar el stock al doble del mínimo, o a dos semanas de consumo si ya lo conocemos. */
+const toBuy = (p) => {
+  const r = rateOf(p);
+  const target = Math.max(Number(p.minStock) * 2, r ? r * 14 : 0);
+  return ceilStep(Math.max(target - Number(p.quantity), step(p.unit)), p.unit);
+};
+
+/* =========================================================================
+   Tandas: un producto puede tener varias, cada una con su vencimiento.
+   p.lots = [{ q, e }] (e = 'AAAA-MM-DD' o null). quantity y expiry se derivan:
+   quantity = suma de tandas, expiry = la fecha más próxima.
+   ========================================================================= */
+const byExpiry = (a, b) => (a.e || '9999').localeCompare(b.e || '9999');
+
+function lotsOf(p) {
+  const q = round(Number(p.quantity) || 0);
+  if (q <= 0) return [];
+  let lots = (Array.isArray(p.lots) ? p.lots : [])
+    .map((l) => ({ q: round(Number(l.q) || 0), e: l.e || null })).filter((l) => l.q > 0);
+  if (!lots.length) return [{ q, e: p.expiry || null }];
+  const sum = round(lots.reduce((s, l) => s + l.q, 0));
+  if (sum < q) lots.push({ q: round(q - sum), e: null });
+  else if (sum > q) lots = consumeLots(lots, sum - q);
+  return lots.sort(byExpiry);
+}
+
+/** Saca una cantidad empezando por la tanda que vence antes. */
+function consumeLots(lots, amount) {
+  let left = round(amount);
+  const out = [];
+  for (const l of [...lots].sort(byExpiry)) {
+    const take = Math.min(l.q, left);
+    left = round(left - take);
+    if (l.q - take > 0) out.push({ q: round(l.q - take), e: l.e });
+  }
+  return out;
+}
+
+function addLot(lots, q, e) {
+  if (!(q > 0)) return lots;
+  const same = lots.find((l) => (l.e || null) === (e || null));
+  return (same ? lots.map((l) => (l === same ? { ...l, q: round(l.q + q) } : l)) : [...lots, { q: round(q), e: e || null }]).sort(byExpiry);
+}
+
+/** Campos a guardar a partir de las tandas. */
+function lotsPatch(lots) {
+  const clean = lots.filter((l) => l.q > 0).sort(byExpiry);
+  return {
+    lots: clean,
+    quantity: round(clean.reduce((s, l) => s + l.q, 0)),
+    expiry: clean.map((l) => l.e).filter(Boolean).sort()[0] || null,
+  };
+}
+
+/* =========================================================================
+   Consumo: cada vez que restan, se anota cuánto y cuándo (p.useLog = [[ms, cant]]).
+   Con eso se estima cuánto consumen por día y cuánto les dura lo que hay.
+   ========================================================================= */
+const DAY = 86400000;
+
+function rateOf(p) {
+  const log = (p.useLog || []).filter(([t]) => Date.now() - t < 120 * DAY);
+  if (log.length < 3) return null;
+  const days = (Date.now() - log[0][0]) / DAY;
+  if (days < 7) return null;
+  const used = log.slice(1).reduce((s, [, q]) => s + Number(q), 0);
+  return used > 0 ? used / days : null;
+}
+
+function daysLeft(p) {
+  const r = rateOf(p);
+  return r && !isOut(p) ? Math.floor(Number(p.quantity) / r) : null;
+}
+
+/** Mínimo sugerido: lo que consumen en una semana. */
+function suggestedMin(p) {
+  const r = rateOf(p);
+  return r ? ceilStep(Math.max(r * 7, step(p.unit)), p.unit) : null;
+}
+
+/** Se acaba pronto según el consumo (y todavía no está en "Queda poco"). */
+const runsOutSoon = (p) => { const d = daysLeft(p); return d != null && d <= 5 && !isLow(p); };
+
+const round1 = (n) => Math.round(n * 10) / 10;
+const fmtPer = (r, unit) => (r >= 1 ? `~${fmtNum(round1(r))} ${unit} por día` : `~${fmtNum(round1(r * 7))} ${unit} por semana`);
+
+const params = new URLSearchParams(location.search);
+const DEMO = params.has('demo');
+const CONFIGURED = DEMO || !String(firebaseConfig.apiKey).startsWith('PEGAR');
+
+function onBackendError(e) {
+  console.error(e);
+  toast(e?.code === 'permission-denied' ? 'No tenés permiso para esa acción.' : 'No se pudo guardar. Probá de nuevo.');
+}
+
+let be = null;
+try {
+  if (DEMO) be = (await import('./demo.js')).createBackend();
+  else if (CONFIGURED) be = (await import('./firebase-data.js')).createBackend(firebaseConfig, onBackendError);
+} catch (e) {
+  console.error('No se pudo iniciar el backend', e);
+}
+
+/* =========================================================================
+   Arranque y pantallas
+   ========================================================================= */
+hydrateIcons();
+bindStatic();
+applyTheme();
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('./sw.js').catch(() => {});
+
+if (!be) show('setup');
+else be.onUser(handleUser);
+
+function show(name) {
+  for (const n of ['setup', 'auth', 'onboard', 'app']) $('#screen-' + n).hidden = n !== name;
+  if (name === 'app') render();
+}
+
+async function handleUser(user) {
+  stopWatching();
+  if (user && state.pendingName) user = { ...user, name: state.pendingName };
+  state.user = user;
+  if (!user) { setAuthMode('login'); show('auth'); return; }
+
+  let hid = localStorage.getItem('hid:' + user.uid);
+  try {
+    const profile = await be.getUserDoc(user.uid);
+    hid = profile?.householdId || null;
+  } catch { /* sin conexión: usamos la última despensa conocida */ }
+  if (hid) enterHousehold(hid);
+  else show('onboard');
+}
+
+function enterHousehold(hid) {
+  state.hid = hid;
+  localStorage.setItem('hid:' + state.user.uid, hid);
+  show('app');
+  const onErr = (e) => {
+    if (e?.code === 'permission-denied') {
+      stopWatching();
+      localStorage.removeItem('hid:' + state.user.uid);
+      show('onboard');
+      toast('No tenés acceso a esa despensa.');
+    } else onBackendError(e);
+  };
+  state.unsubs = [
+    be.watchHousehold(hid, (hh) => (hh ? ((state.household = hh), render()) : onErr({ code: 'permission-denied' })), onErr),
+    be.watch(hid, 'products', (list) => { state.products = list; state.loaded = true; render(); maybeNotify(); }, onErr),
+    be.watch(hid, 'shopping', (list) => { state.shopping = list; render(); }, onErr),
+    be.watch(hid, 'purchases', (list) => {
+      state.purchases = list.map((x) => ({ ...x, key: x.key || catKey(x.name, x.brand) })).sort((a, b) => (a.at || 0) - (b.at || 0));
+      render();
+      if ($('#spend-dialog').open) renderSpend();
+    }, (e) => console.warn('Compras no disponibles', e)),
+    be.watch(hid, 'thumbs', (list) => {
+      state.thumbs = new Map(list.filter((x) => x.t).map((x) => [x.id, x.t]));
+      render();
+    }, (e) => console.warn('Fotos no disponibles', e)),
+  ];
+}
+
+function stopWatching() {
+  state.unsubs.forEach((u) => u && u());
+  Object.assign(state, { unsubs: [], hid: null, household: null, products: [], shopping: [], purchases: [], thumbs: new Map(), loaded: false, catalogSeeded: false });
+  $('#view').dataset.tab = '';
+}
+
+/* =========================================================================
+   Ingreso, registro y bienvenida
+   ========================================================================= */
+let authMode = 'login';
+function setAuthMode(mode) {
+  authMode = mode;
+  const f = $('#auth-form');
+  $('#f-name').hidden = mode !== 'signup';
+  $('#f-pass').hidden = mode === 'reset';
+  f.elements.password.autocomplete = mode === 'signup' ? 'new-password' : 'current-password';
+  $('#auth-submit').textContent = { login: 'Ingresar', signup: 'Crear cuenta', reset: 'Enviar email de recuperación' }[mode];
+  $('#auth-toggle').textContent = mode === 'login' ? 'Crear una cuenta' : 'Ya tengo cuenta';
+  $('#auth-forgot').hidden = mode !== 'login';
+  $('#auth-sub').textContent = {
+    login: 'Ingresá para ver tu inventario.',
+    signup: 'Creá tu cuenta. Después vas a crear una despensa o sumarte a una.',
+    reset: 'Te enviamos un email para elegir una contraseña nueva.',
+  }[mode];
+  $('#auth-error').textContent = '';
+}
+
+function authMessage(code) {
+  return {
+    'auth/invalid-credential': 'Email o contraseña incorrectos.',
+    'auth/wrong-password': 'Email o contraseña incorrectos.',
+    'auth/user-not-found': 'Email o contraseña incorrectos.',
+    'auth/email-already-in-use': 'Ya existe una cuenta con ese email.',
+    'auth/weak-password': 'La contraseña debe tener al menos 6 caracteres.',
+    'auth/invalid-email': 'El email no es válido.',
+    'auth/missing-password': 'Escribí la contraseña.',
+    'auth/network-request-failed': 'Sin conexión. Probá de nuevo.',
+    'auth/too-many-requests': 'Demasiados intentos. Esperá unos minutos.',
+    'auth/operation-not-allowed': 'El ingreso con email no está habilitado en Firebase (Authentication → Método de acceso).',
+    'auth/configuration-not-found': 'Falta activar Authentication en la consola de Firebase.',
+    name: 'Escribí tu nombre.',
+  }[code] || 'No se pudo completar. Probá de nuevo.';
+}
+
+async function submitAuth(e) {
+  e.preventDefault();
+  const f = e.target;
+  const email = f.elements.email.value.trim();
+  const pass = f.elements.password.value;
+  const name = f.elements.name.value.trim();
+  const btn = $('#auth-submit');
+  $('#auth-error').textContent = '';
+  btn.disabled = true;
+  try {
+    if (authMode === 'reset') {
+      await be.resetPassword(email);
+      setAuthMode('login');
+      toast('Listo: revisá tu email.');
+    } else if (authMode === 'signup') {
+      if (!name) throw { code: 'name' };
+      state.pendingName = name;
+      await be.signUp(name, email, pass);
+    } else {
+      await be.signIn(email, pass);
+    }
+  } catch (err) {
+    state.pendingName = null;
+    $('#auth-error').textContent = authMessage(err?.code);
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+async function submitOnboard(e, kind) {
+  e.preventDefault();
+  const f = e.target;
+  const err = $('#onboard-error');
+  const btn = f.querySelector('[type=submit]');
+  err.textContent = '';
+  btn.disabled = true;
+  try {
+    let hid;
+    if (kind === 'create') {
+      hid = await be.createHousehold(state.user, f.elements.name.value.trim() || 'Nuestra despensa');
+    } else {
+      const code = f.elements.code.value.toUpperCase().replace(/[^A-Z0-9]/g, '');
+      if (code.length !== 8) throw { code: 'format' };
+      hid = await be.joinHousehold(state.user, code);
+    }
+    enterHousehold(hid);
+  } catch (ex) {
+    err.textContent = {
+      format: 'El código tiene 8 caracteres (ej: ABCD-EFGH).',
+      'not-found': 'No existe una despensa con ese código.',
+      'permission-denied': 'No se pudo unir. Puede que la despensa ya esté completa.',
+      unavailable: 'Sin conexión. Probá de nuevo.',
+    }[ex?.code] || 'No se pudo completar. Probá de nuevo.';
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+/* =========================================================================
+   Eventos fijos
+   ========================================================================= */
+function bindStatic() {
+  $('#auth-form').addEventListener('submit', submitAuth);
+  $('#auth-toggle').addEventListener('click', () => setAuthMode(authMode === 'login' ? 'signup' : 'login'));
+  $('#auth-forgot').addEventListener('click', () => setAuthMode('reset'));
+  $('#create-form').addEventListener('submit', (e) => submitOnboard(e, 'create'));
+  $('#join-form').addEventListener('submit', (e) => submitOnboard(e, 'join'));
+  $('#onboard-logout').addEventListener('click', () => be.signOut());
+
+  $$('.bottomnav [data-tab]').forEach((b) => b.addEventListener('click', () => setTab(b.dataset.tab)));
+  $('#nav-add').addEventListener('click', () => openEditor(null));
+  $('#nav-scan').addEventListener('click', scanAndHandle);
+
+  // Editor
+  const dlg = $('#edit-dialog');
+  const f = $('#edit-form');
+  dlg.querySelector('[data-close]').addEventListener('click', () => dlg.close());
+  dlg.addEventListener('click', (e) => { if (e.target === dlg) dlg.close(); });
+  $$('[data-step]', f).forEach((b) => b.addEventListener('click', () => {
+    const q = f.elements.quantity;
+    q.value = Math.max(0, round(num(q.value) + Number(b.dataset.step) * step(f.elements.unit.value)));
+  }));
+  $$('#quick-dates button').forEach((b) => b.addEventListener('click', () => {
+    f.elements.expiry.value = b.dataset.days === '' ? '' : addDaysISO(Number(b.dataset.days));
+  }));
+  f.elements.name.addEventListener('input', () => { renderSuggest(); updatePriceHint(); });
+  f.elements.brand.addEventListener('input', () => { renderSuggest(); updatePriceHint(); });
+  f.elements.price.addEventListener('input', updatePriceHint);
+  $('#photo-input').addEventListener('change', pickPhoto);
+  $('#photo-remove').addEventListener('click', () => { state.photoDraft = null; renderPhotoEdit(); });
+  $('#photo-preview').addEventListener('click', () => {
+    const p = { name: f.elements.name.value.trim(), brand: f.elements.brand.value.trim() };
+    openPhoto(p, state.photoDraft || undefined);
+  });
+  const pd = $('#photo-dialog');
+  pd.querySelector('[data-close]').addEventListener('click', () => pd.close());
+  pd.addEventListener('click', (e) => { if (e.target === pd || e.target.id === 'photo-full') pd.close(); });
+  f.elements.quantity.addEventListener('input', updatePriceHint);
+  f.elements.unit.addEventListener('change', () => { if (state.lotMode) syncLotsLegend(); });
+  $('#split-btn').addEventListener('click', () => {
+    const q = Math.max(0, round(num(f.elements.quantity.value)));
+    setLotMode([...(q > 0 ? [{ q, e: f.elements.expiry.value || null }] : []), { q: step(f.elements.unit.value), e: '' }]);
+    $$('#lots-rows input[type=date]').pop()?.focus();
+  });
+  $('#lot-add').addEventListener('click', () => {
+    renderLotRows([...readLots(), { q: step(f.elements.unit.value), e: '' }]);
+    $$('#lots-rows input[type=date]').pop()?.focus();
+  });
+
+  // Registrar compra
+  const bd = $('#buy-dialog');
+  const bf = $('#buy-form');
+  bd.querySelector('[data-close]').addEventListener('click', () => bd.close());
+  bd.addEventListener('click', (e) => { if (e.target === bd) bd.close(); });
+  $$('[data-bstep]', bf).forEach((b) => b.addEventListener('click', () => {
+    const q = bf.elements.quantity;
+    q.value = Math.max(0, round(num(q.value) + Number(b.dataset.bstep) * step(state.buyingProduct?.unit)));
+    updateBuyHint();
+  }));
+  $$('#buy-dates button').forEach((b) => b.addEventListener('click', () => {
+    bf.elements.expiry.value = b.dataset.days === '' ? '' : addDaysISO(Number(b.dataset.days));
+  }));
+  bf.elements.price.addEventListener('input', updateBuyHint);
+  bf.elements.quantity.addEventListener('input', updateBuyHint);
+  bf.addEventListener('submit', submitBuy);
+
+  // Gastos
+  const sd = $('#spend-dialog');
+  sd.querySelector('[data-close]').addEventListener('click', () => sd.close());
+  sd.addEventListener('click', (e) => { if (e.target === sd) sd.close(); });
+  $('#spend-prev').addEventListener('click', () => { state.spendMonth = shiftMonth(state.spendMonth, -1); renderSpend(); });
+  $('#spend-next').addEventListener('click', () => { state.spendMonth = shiftMonth(state.spendMonth, 1); renderSpend(); });
+  f.elements.alertOn.addEventListener('change', syncAlertRow);
+  f.elements.unit.addEventListener('change', syncAlertRow);
+  f.addEventListener('submit', saveEditor);
+  $('#delete-btn').addEventListener('click', deleteEditing);
+  $('#to-list-btn').addEventListener('click', addEditingToList);
+  $('#scan-into-form').addEventListener('click', async () => {
+    const code = await scan();
+    if (!code) return;
+    f.elements.barcode.value = code;
+    const known = catalogByBarcode(code);
+    if (known && !state.editing) { applySuggestion(known); return toast('Lo reconocí de compras anteriores.'); }
+    const info = known || await lookupBarcode(code);
+    if (!info) return toast('No encontré el producto: completá los datos.');
+    if (!f.elements.name.value) f.elements.name.value = info.name;
+    if (!f.elements.brand.value && info.brand) f.elements.brand.value = info.brand;
+    if (info.category && !state.editing) f.elements.category.value = info.category;
+    renderSuggest();
+  });
+
+  // Escáner
+  $('#scan-cancel').addEventListener('click', () => stopScan(null));
+  $('#scan-photo').addEventListener('change', async (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    const status = $('#scan-status');
+    status.textContent = 'Buscando el código en la foto…';
+    const code = await decodePhoto(file);
+    if (code) stopScan(code);
+    else status.textContent = 'No encontré un código en la foto. Probá con otra más cerca y nítida, o escribí el número.';
+  });
+  $('#scan-dialog').addEventListener('cancel', (e) => { e.preventDefault(); stopScan(null); });
+  $('#scan-manual').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const code = e.target.elements.code.value.replace(/\D/g, '');
+    if (code) { e.target.reset(); stopScan(code); }
+  });
+
+  // Conexión
+  const syncOnline = () => { $('#offline').hidden = !be || be.demo || navigator.onLine; };
+  addEventListener('online', syncOnline);
+  addEventListener('offline', syncOnline);
+  syncOnline();
+  matchMedia('(prefers-color-scheme: dark)').addEventListener('change', applyTheme);
+}
+
+function setTab(tab) {
+  state.tab = tab;
+  render();
+  window.scrollTo(0, 0);
+}
+
+/* =========================================================================
+   Render general
+   ========================================================================= */
+function render() {
+  if ($('#screen-app').hidden) return;
+  seedCatalog();
+  const pending = shoppingAuto().length + state.shopping.length;
+  const badge = $('#shop-count');
+  badge.hidden = pending === 0;
+  badge.textContent = pending;
+  $$('.bottomnav [data-tab]').forEach((b) => b.classList.toggle('active', b.dataset.tab === state.tab));
+  renderTopbar();
+  if (state.tab === 'inventory') renderInventory();
+  else if (state.tab === 'shopping') renderShopping();
+  else renderSettings();
+}
+
+function renderTopbar() {
+  const actions = $('#top-actions');
+  actions.replaceChildren();
+  const hhName = state.household?.name || '';
+  if (state.tab === 'inventory') {
+    $('#view-title').textContent = 'Despensa';
+    const n = state.products.length;
+    $('#view-sub').textContent = [hhName, state.loaded ? `${n} producto${n === 1 ? '' : 's'}` : ''].filter(Boolean).join(' · ');
+  } else if (state.tab === 'shopping') {
+    const n = shoppingAuto().length + state.shopping.length;
+    $('#view-title').textContent = 'Compras';
+    $('#view-sub').textContent = n ? `${n} para comprar` : 'Todo en orden';
+    actions.append(h('button', { class: 'icon-btn', 'aria-label': 'Compartir lista', title: 'Compartir lista', onclick: shareList }, icon('share')));
+  } else {
+    $('#view-title').textContent = 'Ajustes';
+    $('#view-sub').textContent = hhName;
+  }
+}
+
+/** Arma la estructura fija de una pestaña una sola vez (así no se pierde lo que se está escribiendo). */
+function ensureView(tab, build) {
+  const v = $('#view');
+  if (v.dataset.tab !== tab) {
+    v.dataset.tab = tab;
+    v.replaceChildren(...build());
+  }
+}
+
+const group = (title, rows, aside) =>
+  h('section', { class: 'group' },
+    title ? h('div', { class: 'group-title' }, h('span', {}, title), aside ? h('span', {}, aside) : null) : null,
+    h('div', { class: 'list-card' }, rows));
+
+/* =========================================================================
+   Inventario
+   ========================================================================= */
+function renderInventory() {
+  ensureView('inventory', () => [
+    h('div', { class: 'summary', id: 'inv-summary' }),
+    h('div', { class: 'searchbar' },
+      h('label', { class: 'search' }, icon('search', 18),
+        h('input', { type: 'search', placeholder: 'Buscar', 'aria-label': 'Buscar por nombre, marca o código', value: state.q, oninput: (e) => { state.q = e.target.value; renderInventory(); } })),
+      h('select', { class: 'sort', 'aria-label': 'Ordenar', onchange: (e) => { state.sort = e.target.value; localStorage.setItem('sort', state.sort); renderInventory(); } },
+        [['location', 'Por ubicación'], ['category', 'Por categoría'], ['expiry', 'Por vencimiento'], ['name', 'Por nombre'], ['recent', 'Recientes']]
+          .map(([v, t]) => h('option', { value: v, selected: v === state.sort }, t)))),
+    h('div', { class: 'chips', id: 'inv-chips' }),
+    h('div', { id: 'inv-list' }),
+  ]);
+
+  // Resumen (también funciona como filtro)
+  const counts = {
+    expired: state.products.filter(isExpired).length,
+    soon: state.products.filter(isSoon).length,
+    low: state.products.filter(isLow).length,
+  };
+  $('#inv-summary').replaceChildren(...[
+    ['expired', 'Vencidos', 'danger'],
+    ['soon', `Vencen en ${S().expiryWarnDays} d`, 'warn'],
+    ['low', 'Para reponer', 'warn'],
+  ].map(([key, label, tone]) => h('button', {
+    class: `stat ${tone}${counts[key] ? '' : ' zero'}${state.status === key ? ' active' : ''}`,
+    onclick: () => { state.status = state.status === key ? 'all' : key; renderInventory(); },
+  }, h('b', {}, counts[key]), h('span', {}, label))));
+
+  // Ubicaciones
+  const locs = S().locations;
+  $('#inv-chips').replaceChildren(
+    h('button', { class: `chip${!state.loc ? ' active' : ''}`, onclick: () => { state.loc = ''; renderInventory(); } }, 'Todas'),
+    ...locs.map((l) => h('button', { class: `chip${state.loc === l ? ' active' : ''}`, onclick: () => { state.loc = state.loc === l ? '' : l; renderInventory(); } },
+      l, ' ', h('span', { class: 'muted' }, state.products.filter((p) => p.location === l).length))));
+
+  const list = $('#inv-list');
+  if (!state.loaded) { list.replaceChildren(h('div', { class: 'empty' }, h('p', {}, 'Cargando…'))); return; }
+  if (!state.products.length) {
+    list.replaceChildren(h('div', { class: 'empty' }, icon('box', 40),
+      h('p', { class: 'serif', style: 'font-size:19px;color:var(--text)' }, 'La despensa está vacía'),
+      h('p', {}, 'Cargá productos a mano o escaneando el código de barras.'),
+      h('div', { class: 'inline', style: 'justify-content:center;margin-top:16px' },
+        h('button', { class: 'btn primary', onclick: () => openEditor(null) }, icon('plus', 18), 'Agregar'),
+        h('button', { class: 'btn', onclick: scanAndHandle }, icon('scan', 18), 'Escanear'))));
+    return;
+  }
+
+  const items = filterProducts();
+  if (!items.length) {
+    list.replaceChildren(h('div', { class: 'empty' }, icon('search', 36), h('p', {}, 'Ningún producto coincide con el filtro.'),
+      h('button', { class: 'link', onclick: clearFilters }, 'Quitar filtros')));
+    return;
+  }
+  list.replaceChildren(...groupProducts(items).map(([title, g]) => group(title, g.map(productRow), title ? String(g.length) : null)));
+}
+
+function clearFilters() {
+  Object.assign(state, { status: 'all', loc: '', q: '' });
+  $('#view').dataset.tab = '';
+  renderInventory();
+}
+
+function filterProducts() {
+  const q = norm(state.q);
+  return state.products.filter((p) =>
+    (!q || norm(p.name).includes(q) || norm(p.brand).includes(q) || (p.barcode || '').includes(q)) &&
+    (!state.loc || p.location === state.loc) &&
+    (state.status === 'all' ||
+      (state.status === 'expired' && isExpired(p)) ||
+      (state.status === 'soon' && isSoon(p)) ||
+      (state.status === 'low' && isLow(p))));
+}
+
+function groupProducts(items) {
+  const byName = (a, b) => a.name.localeCompare(b.name, 'es');
+  const sort = state.status === 'soon' || state.status === 'expired' ? 'expiry' : state.sort;
+  if (sort === 'location' || sort === 'category') {
+    const order = sort === 'location' ? S().locations : S().categories;
+    const keys = [...new Set([...order, ...items.map((p) => p[sort])])];
+    return keys.map((k) => [k, items.filter((p) => p[sort] === k).sort(byName)]).filter(([, g]) => g.length);
+  }
+  const cmp = {
+    expiry: (a, b) => (a.expiry || '9999').localeCompare(b.expiry || '9999') || byName(a, b),
+    name: byName,
+    recent: (a, b) => (b.updatedAt || 0) - (a.updatedAt || 0),
+  }[sort];
+  return [[null, [...items].sort(cmp)]];
+}
+
+function productRow(p) {
+  const d = daysUntil(p.expiry);
+  const warnDays = S().expiryWarnDays;
+  const tags = [];
+  const firstLot = lotsOf(p)[0];
+  const partial = firstLot && firstLot.q < Number(p.quantity) ? `${fmtNum(firstLot.q)} ${p.unit} ` : '';
+  if (d != null && !isOut(p)) {
+    if (d < 0) tags.push(['danger', partial ? `${partial}vencido` : `Vencido hace ${-d} d`]);
+    else if (partial && d <= warnDays) tags.push([d <= 0 ? 'danger' : 'warn', d === 0 ? `${partial}vence hoy` : `${partial}vence en ${d} d`]);
+    else if (d === 0) tags.push(['danger', 'Vence hoy']);
+    else if (d <= warnDays) tags.push(['warn', d === 1 ? 'Vence mañana' : `Vence en ${d} d`]);
+  }
+  if (isOut(p)) tags.push(['neutral', 'Agotado']);
+  else if (isLow(p)) tags.push(['warn', 'Queda poco']);
+  else if (runsOutSoon(p)) { const dl = daysLeft(p); tags.push(['warn', dl <= 1 ? 'Se acaba mañana' : `Se acaba en ~${dl} d`]); }
+
+  const lots = lotsOf(p);
+  const dated = lots.filter((l) => l.e);
+  const where = state.sort === 'location' ? p.category : p.location;
+  const dl = daysLeft(p);
+  const sub = [
+    p.brand, where,
+    p.expiry && d > warnDays ? `vence ${fmtDate(p.expiry)}` : null,
+    dated.length > 1 ? `${lots.length} tandas` : null,
+    dl != null && dl > 5 ? `alcanza ~${dl} d` : null,
+  ].filter(Boolean).join(' · ');
+  return h('div', { class: `row${isOut(p) ? ' out' : ''}` },
+    thumbEl(p, { onEmpty: () => openEditor(p) }),
+    h('button', { class: 'row-main', 'aria-label': `Editar ${p.name}`, onclick: () => openEditor(p) },
+      h('div', { class: 'row-title' }, p.name),
+      sub ?h('div', { class: 'row-sub' }, sub) : null,
+      tags.length ? h('div', { class: 'row-tags' }, tags.map(([tone, t]) => h('span', { class: `tag ${tone}` }, t))) : null),
+    h('div', { class: 'qty' },
+      h('button', { 'aria-label': `Restar ${p.name}`, onclick: () => changeQty(p, -1) }, icon('minus', 16)),
+      h('div', { class: 'n' }, fmtNum(p.quantity), h('small', {}, p.unit)),
+      h('button', { 'aria-label': `Sumar ${p.name}`, onclick: () => changeQty(p, 1) }, icon('plus', 16))));
+}
+
+function saveProduct(id, patch) {
+  be.update(state.hid, 'products', id, { ...patch, updatedAt: Date.now(), updatedBy: state.user.name });
+}
+
+/* =========================================================================
+   Productos recordados (catálogo de la despensa)
+   Se guarda dentro del documento de la despensa: catalog.{clave} = {...}.
+   La clave une nombre + marca, así un mismo producto puede tener varias marcas.
+   ========================================================================= */
+const CATALOG_FIELDS = ['name', 'brand', 'barcode', 'category', 'location', 'unit', 'minStock'];
+const catKey = (name, brand) => 'k_' + `${norm(name)}|${norm(brand)}`.replace(/[^a-z0-9|]+/g, '_').replace(/\|/g, '__').slice(0, 120);
+const catalog = () => Object.entries(state.household?.catalog || {}).map(([key, c]) => ({ key, ...c })).filter((c) => c.name);
+
+/** Guarda (o actualiza) el producto en el catálogo. use=true suma una compra. */
+function remember(p, use = true) {
+  if (!state.hid || !p?.name) return;
+  const key = catKey(p.name, p.brand);
+  const patch = {};
+  for (const f of CATALOG_FIELDS) patch[`catalog.${key}.${f}`] = p[f] ?? (f === 'brand' ? '' : null);
+  patch[`catalog.${key}.lastUsed`] = Date.now();
+  const isNew = !state.household?.catalog?.[key];
+  if (isNew) patch[`catalog.${key}.since`] = Date.now();
+  if (use) patch[`catalog.${key}.uses`] = { __inc: 1 };
+  else if (isNew) patch[`catalog.${key}.uses`] = 0;
+  be.patchHousehold(state.hid, patch);
+}
+
+function forget(c) {
+  be.patchHousehold(state.hid, { [`catalog.${c.key}`]: { __del: true } });
+}
+
+/** La habitual: la más comprada; si empatan, la que compran desde hace más tiempo. */
+const byUsual = (a, b) => (b.uses || 0) - (a.uses || 0) || (a.since || a.lastUsed || 0) - (b.since || b.lastUsed || 0);
+
+/** Variantes (marcas) de un mismo producto, la habitual primero. */
+function variantsOf(name) {
+  const n = norm(name);
+  return catalog().filter((c) => norm(c.name) === n).sort(byUsual);
+}
+
+/** Un producto por nombre (con su marca habitual), ordenado por uso. */
+function catalogByName() {
+  const groups = new Map();
+  for (const c of catalog()) {
+    const n = norm(c.name);
+    if (!groups.has(n)) groups.set(n, []);
+    groups.get(n).push(c);
+  }
+  return [...groups.values()].map((list) => ({
+    c: list.sort(byUsual)[0],
+    count: list.length,
+    total: list.reduce((s, c) => s + (c.uses || 0), 0),
+    last: Math.max(...list.map((c) => c.lastUsed || 0)),
+  })).sort((a, b) => b.total - a.total || b.last - a.last);
+}
+
+/* =========================================================================
+   Fotos de productos. Se guardan por producto recordado (nombre + marca), así
+   siguen estando aunque se termine o se borre del inventario:
+   thumbs/{clave} = { t: miniatura }  (pocos KB, se ven en las listas)
+   photos/{clave} = { d: foto grande } (se baja recién al abrirla)
+   ========================================================================= */
+/** Miniatura del producto; si esa marca no tiene, la de otra marca del mismo producto. */
+function thumbOf(name, brand) {
+  if (!name) return null;
+  const exact = state.thumbs.get(catKey(name, brand));
+  if (exact) return exact;
+  const prefix = catKey(name, '');
+  for (const [k, t] of state.thumbs) if (k.startsWith(prefix)) return t;
+  return null;
+}
+
+/** Cuadradito con la foto (o un ícono si no tiene). Tocarlo abre la foto grande. */
+function thumbEl(p, { small = false, onEmpty } = {}) {
+  const t = thumbOf(p.name, p.brand);
+  if (small) return t ? h('span', { class: 'thumb sm' }, h('img', { src: t, alt: '' })) : null;
+  return h('button', {
+    class: 'thumb', type: 'button',
+    'aria-label': t ? `Ver foto de ${p.name}` : `Agregar foto a ${p.name}`,
+    onclick: () => (t ? openPhoto(p) : onEmpty?.()),
+  }, t ? h('img', { src: t, alt: '', loading: 'lazy' }) : icon('image', 18));
+}
+
+/** Achica la imagen en el celular antes de guardarla. square: recorta al centro. */
+async function shrinkImage(file, max, quality, square = false) {
+  const bmp = await createImageBitmap(file);
+  let sx = 0, sy = 0, sw = bmp.width, sh = bmp.height;
+  if (square) {
+    const side = Math.min(sw, sh);
+    sx = (sw - side) / 2; sy = (sh - side) / 2; sw = sh = side;
+  }
+  const scale = Math.min(1, max / Math.max(sw, sh));
+  const c = document.createElement('canvas');
+  c.width = Math.round(sw * scale);
+  c.height = Math.round(sh * scale);
+  const ctx = c.getContext('2d');
+  ctx.fillStyle = '#fff';
+  ctx.fillRect(0, 0, c.width, c.height);
+  ctx.drawImage(bmp, sx, sy, sw, sh, 0, 0, c.width, c.height);
+  bmp.close?.();
+  return c.toDataURL('image/jpeg', quality);
+}
+
+async function photoFromFile(file) {
+  const [t, d] = await Promise.all([shrinkImage(file, 160, 0.72, true), shrinkImage(file, 1000, 0.72)]);
+  return { t, d };
+}
+
+function savePhoto(key, draft) {
+  const at = Date.now();
+  be.set(state.hid, 'thumbs', key, { t: draft.t, at });
+  be.set(state.hid, 'photos', key, { d: draft.d, at });
+}
+
+function removePhoto(key) {
+  be.remove(state.hid, 'thumbs', key);
+  be.remove(state.hid, 'photos', key);
+}
+
+/** Si cambió el nombre o la marca, la foto acompaña al producto. */
+async function movePhoto(fromKey, toKey) {
+  const t = state.thumbs.get(fromKey);
+  if (!t || fromKey === toKey || state.thumbs.has(toKey)) return;
+  be.set(state.hid, 'thumbs', toKey, { t, at: Date.now() });
+  try {
+    const full = await be.get(state.hid, 'photos', fromKey);
+    if (full?.d) be.set(state.hid, 'photos', toKey, { d: full.d, at: Date.now() });
+  } catch { /* queda la miniatura */ }
+}
+
+/** Foto en grande: muestra la miniatura al instante y después la de buena calidad. */
+async function openPhoto(p, draft) {
+  const img = $('#photo-full');
+  $('#photo-caption').textContent = [p.name, p.brand].filter(Boolean).join(' · ');
+  if (draft) {
+    img.src = draft.d;
+  } else {
+    img.src = thumbOf(p.name, p.brand) || '';
+    const key = state.thumbs.has(catKey(p.name, p.brand)) ? catKey(p.name, p.brand)
+      : [...state.thumbs.keys()].find((k) => k.startsWith(catKey(p.name, '')));
+    if (key) be.get(state.hid, 'photos', key).then((full) => { if (full?.d) img.src = full.d; }).catch(() => {});
+  }
+  $('#photo-dialog').showModal();
+}
+
+const catalogByBarcode = (code) => code && catalog().find((c) => c.barcode === code);
+
+/** Datos para precargar el formulario desde el catálogo. */
+function fromCatalog(c) {
+  const out = {};
+  for (const f of CATALOG_FIELDS) if (c[f] != null && c[f] !== '') out[f] = c[f];
+  if (out.location && !S().locations.includes(out.location)) delete out.location;
+  if (out.category && !S().categories.includes(out.category)) delete out.category;
+  return out;
+}
+
+/** Una sola vez: los productos que ya estaban se suman al catálogo. */
+function seedCatalog() {
+  if (state.catalogSeeded || !state.household || !state.loaded) return;
+  state.catalogSeeded = true;
+  const cat = state.household.catalog || {};
+  const missing = state.products.filter((p) => !cat[catKey(p.name, p.brand)]);
+  if (!missing.length) return;
+  const patch = {};
+  for (const p of missing) {
+    const key = catKey(p.name, p.brand);
+    for (const f of CATALOG_FIELDS) patch[`catalog.${key}.${f}`] = p[f] ?? (f === 'brand' ? '' : null);
+    patch[`catalog.${key}.uses`] = 1;
+    patch[`catalog.${key}.lastUsed`] = p.updatedAt || p.createdAt || Date.now();
+    patch[`catalog.${key}.since`] = p.createdAt || p.updatedAt || Date.now();
+  }
+  be.patchHousehold(state.hid, patch);
+}
+
+/** Lo necesario para deshacer un cambio de stock. */
+const stockSnapshot = (p) => ({ quantity: Number(p.quantity) || 0, expiry: p.expiry || null, lots: lotsOf(p), useLog: p.useLog || [] });
+
+function changeQty(p, dir) {
+  const before = stockSnapshot(p);
+  const amount = Math.min(step(p.unit), dir < 0 ? before.quantity : Infinity);
+  if (!(amount > 0)) return;
+  let patch;
+  if (dir < 0) {
+    patch = { ...lotsPatch(consumeLots(before.lots, amount)), useLog: [...before.useLog, [Date.now(), amount]].slice(-40) };
+  } else {
+    // Lo sumado con + va a la tanda más nueva (la de vencimiento más lejano).
+    const last = before.lots[before.lots.length - 1];
+    patch = lotsPatch(addLot(before.lots, amount, last?.e || null));
+  }
+  saveProduct(p.id, patch);
+  const after = { ...p, ...patch };
+  const undo = () => saveProduct(p.id, before);
+  if (after.quantity === 0) {
+    toast(`${p.name}: agotado${Number(p.minStock) > 0 ? ', pasó a compras' : ''}`, 'Deshacer', undo);
+  } else if (dir < 0 && !isLow(p) && isLow(after)) {
+    toast(`${p.name}: queda poco, pasó a compras`, 'Deshacer', undo);
+  } else if (dir < 0 && before.lots.length > 1 && before.expiry && after.expiry !== before.expiry) {
+    toast(`${p.name}: se terminó la tanda que vencía ${fmtDate(before.expiry)}`);
+  }
+}
+
+/* =========================================================================
+   Lista de compras
+   ========================================================================= */
+/** Productos con stock bajo que no fueron agregados a mano a la lista. */
+function shoppingAuto() {
+  const linked = new Set(state.shopping.map((s) => s.productId).filter(Boolean));
+  return state.products.filter((p) => isLow(p) && !linked.has(p.id));
+}
+
+function renderShopping() {
+  ensureView('shopping', () => [
+    h('form', { class: 'quick-add', onsubmit: quickAdd },
+      h('input', { name: 'entry', placeholder: 'Agregar algo a la lista…', autocomplete: 'off', list: 'entry-list', 'aria-label': 'Agregar a la lista' }),
+      h('button', { class: 'btn primary', type: 'submit', 'aria-label': 'Agregar' }, icon('plus', 18))),
+    h('datalist', { id: 'entry-list' }),
+    h('div', { id: 'shop-list' }),
+  ]);
+  const names = [...new Set([...catalogByName().map((x) => x.c.name), ...state.products.map((p) => p.name)])];
+  $('#entry-list').replaceChildren(...names.map((n) => h('option', { value: n })));
+
+  const auto = shoppingAuto().sort((a, b) => a.category.localeCompare(b.category, 'es') || a.name.localeCompare(b.name, 'es'));
+  const manual = [...state.shopping].sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
+  const list = $('#shop-list');
+
+  const linked = new Set(state.shopping.map((s) => s.productId).filter(Boolean));
+  const soon = state.products.filter((p) => runsOutSoon(p) && !linked.has(p.id))
+    .sort((a, b) => daysLeft(a) - daysLeft(b));
+  const spend = spendCard();
+
+  if (!auto.length && !manual.length && !soon.length) {
+    list.replaceChildren(...[spend, h('div', { class: 'empty' }, icon('check', 40),
+      h('p', { class: 'serif', style: 'font-size:19px;color:var(--text)' }, 'No falta nada'),
+      h('p', {}, 'Los productos que bajen de su stock mínimo aparecen acá solos.'))].filter(Boolean));
+    return;
+  }
+
+  const sections = spend ? [spend] : [];
+  if (auto.length) {
+    sections.push(group('Para reponer', auto.map((p) => h('div', { class: 'row' },
+      thumbEl(p, { onEmpty: () => openEditor(p) }),
+      h('button', { class: 'row-main', onclick: () => openEditor(p) },
+        h('div', { class: 'row-title' }, p.name),
+        h('div', { class: 'row-sub' }, [p.brand, `hay ${fmtNum(p.quantity)} ${p.unit}`, `llevar ${fmtNum(toBuy(p))} ${p.unit}`].filter(Boolean).join(' · '))),
+      h('button', { class: 'btn', onclick: () => openBuy(p, { qty: toBuy(p) }) }, icon('check', 16), 'Compré'))), String(auto.length)));
+  }
+  if (soon.length) {
+    sections.push(group('Se acaban pronto', soon.map((p) => h('div', { class: 'row' },
+      thumbEl(p, { onEmpty: () => openEditor(p) }),
+      h('button', { class: 'row-main', onclick: () => openEditor(p) },
+        h('div', { class: 'row-title' }, p.name),
+        h('div', { class: 'row-sub' }, [p.brand, `hay ${fmtNum(p.quantity)} ${p.unit}`, `alcanza ~${daysLeft(p)} d`].filter(Boolean).join(' · '))),
+      h('button', {
+        class: 'btn', 'aria-label': `Agregar ${p.name} a la lista`,
+        onclick: () => be.add(state.hid, 'shopping', {
+          name: p.name, quantity: toBuy(p), unit: p.unit, productId: p.id, addedBy: state.user.name, createdAt: Date.now(),
+        }),
+      }, icon('plus', 16), 'Agregar'))), 'según el consumo'));
+  }
+  if (manual.length) {
+    sections.push(group('Agregados a mano', manual.map((s) => {
+      const prod = s.productId && state.products.find((p) => p.id === s.productId);
+      const sub = [prod ? 'del inventario' : null, s.addedBy ? `${s.addedBy}, ${timeAgo(s.createdAt)}` : null].filter(Boolean).join(' · ');
+      return h('div', { class: 'row' },
+        h('button', { class: 'checkbox', 'aria-label': `Marcar ${s.name} como comprado`, onclick: () => checkItem(s, prod) }, icon('check', 14)),
+        thumbOf(prod?.name || s.name, prod?.brand) ? thumbEl(prod || { name: s.name }) : null,
+        h('div', { class: 'row-main' },
+          h('div', { class: 'row-title' }, s.name, Number(s.quantity) > 1 ? h('span', { class: 'muted' }, ` × ${fmtNum(s.quantity)} ${s.unit}`) : null),
+          sub ? h('div', { class: 'row-sub' }, sub) : null));
+    }), String(manual.length)));
+  }
+  list.replaceChildren(...sections);
+}
+
+function quickAdd(e) {
+  e.preventDefault();
+  const input = e.target.elements.entry;
+  const name = input.value.trim();
+  if (!name) return;
+  input.value = '';
+  const prod = state.products.find((p) => norm(p.name) === norm(name));
+  if (prod && state.shopping.some((s) => s.productId === prod.id)) return toast('Ya está en la lista.');
+  const known = !prod && variantsOf(name)[0];
+  be.add(state.hid, 'shopping', {
+    name: prod?.name || known?.name || name, quantity: prod ? toBuy(prod) : 1, unit: prod?.unit || known?.unit || 'u',
+    productId: prod?.id || null, addedBy: state.user.name, createdAt: Date.now(),
+  });
+}
+
+function checkItem(s, prod) {
+  if (prod) return openBuy(prod, { qty: Number(s.quantity) || step(prod.unit), item: s });
+  be.remove(state.hid, 'shopping', s.id);
+  const known = variantsOf(s.name)[0];
+  toast(`Comprado: ${s.name}`, 'Cargar al inventario', () => openEditor(null, { ...(known ? fromCatalog(known) : { name: s.name }), quantity: s.quantity || 1 }));
+}
+
+/* =========================================================================
+   Compras con precio y gastos
+   purchases/{id} = { name, brand, key, category, unit, qty, price|null, at, by }
+   ========================================================================= */
+const fmtMoney = (n) => Number(n).toLocaleString('es-AR', { style: 'currency', currency: 'ARS', maximumFractionDigits: 0 });
+const UNIT_NAMES = { u: 'unidad', pack: 'paquete', kg: 'kg', g: 'g', l: 'litro', ml: 'ml' };
+const unitName = (u) => UNIT_NAMES[u] || u;
+const monthOf = (ts) => toISO(new Date(ts)).slice(0, 7);
+const shiftMonth = (ym, n) => { const [y, m] = ym.split('-').map(Number); const d = new Date(y, m - 1 + n, 1); return toISO(d).slice(0, 7); };
+const monthName = (ym) => {
+  const [y, m] = ym.split('-').map(Number);
+  const s = new Date(y, m - 1, 1).toLocaleDateString('es-AR', { month: 'long', year: 'numeric' });
+  return s.charAt(0).toUpperCase() + s.slice(1);
+};
+const priced = () => state.purchases.filter((x) => Number(x.price) > 0 && Number(x.qty) > 0);
+
+function recordPurchase(p, qty, price) {
+  if (!(qty > 0)) return null;
+  return be.add(state.hid, 'purchases', {
+    name: p.name, brand: p.brand || '', key: catKey(p.name, p.brand), category: p.category || '', unit: p.unit,
+    qty: round(qty), price: price > 0 ? round(price) : null, at: Date.now(), by: state.user.name,
+  });
+}
+
+/** La última compra con precio de ese producto (antes de cierto momento). */
+function lastPriced(key, before = Infinity) {
+  const list = priced().filter((x) => x.key === key && x.at < before);
+  return list[list.length - 1] || null;
+}
+
+/** Compara el precio por unidad con la última vez. */
+function priceHint(key, qty, price, unit) {
+  const last = lastPriced(key);
+  if (!last) return null;
+  const before = last.price / last.qty;
+  if (!(price > 0) || !(qty > 0) || last.unit !== unit) {
+    return { text: `La última vez: ${fmtMoney(before)} por ${unitName(last.unit)} (${timeAgo(last.at)})` };
+  }
+  const pct = Math.round((price / qty / before - 1) * 100);
+  if (Math.abs(pct) < 3) return { text: `Igual que la última vez (${fmtMoney(before)} por ${unitName(unit)})` };
+  return {
+    text: `${pct > 0 ? 'Subió' : 'Bajó'} ${Math.abs(pct)}% desde la última vez (${fmtMoney(before)} → ${fmtMoney(price / qty)} por ${unitName(unit)})`,
+    cls: pct > 0 ? 'up' : 'down',
+  };
+}
+
+/* ----- "Compré": cantidad, precio y vencimiento de la tanda ----- */
+function openBuy(p, { qty, item } = {}) {
+  state.buyingProduct = p;
+  state.buyingItem = item || null;
+  const f = $('#buy-form');
+  $('#buy-title').textContent = `Compré: ${p.name}`;
+  $('#buy-sub').textContent = [p.brand, `hay ${fmtNum(p.quantity)} ${p.unit}`].filter(Boolean).join(' · ');
+  f.elements.quantity.value = qty || step(p.unit);
+  f.elements.price.value = '';
+  f.elements.expiry.value = '';
+  updateBuyHint();
+  $('#buy-dialog').showModal();
+}
+
+function updateBuyHint() {
+  const p = state.buyingProduct;
+  const f = $('#buy-form');
+  const hint = p && priceHint(catKey(p.name, p.brand), num(f.elements.quantity.value), num(f.elements.price.value), p.unit);
+  const el = $('#buy-hint');
+  el.hidden = !hint;
+  el.className = `hint${hint?.cls ? ' ' + hint.cls : ''}`;
+  el.textContent = hint?.text || '';
+}
+
+function submitBuy(e) {
+  e.preventDefault();
+  const p = state.buyingProduct;
+  const item = state.buyingItem;
+  const f = e.target;
+  const q = Math.max(0, round(num(f.elements.quantity.value)));
+  if (!p || !(q > 0)) { toast('Poné cuánto compraron.'); return; }
+  const before = stockSnapshot(p);
+  saveProduct(p.id, lotsPatch(addLot(before.lots, q, f.elements.expiry.value || null)));
+  remember(p);
+  const pid = recordPurchase(p, q, num(f.elements.price.value));
+  if (item) be.remove(state.hid, 'shopping', item.id);
+  $('#buy-dialog').close();
+  toast(`${p.name}: +${fmtNum(q)} ${p.unit}`, 'Deshacer', () => {
+    saveProduct(p.id, before);
+    if (pid) be.remove(state.hid, 'purchases', pid);
+    if (item) { const { id, ...data } = item; be.set(state.hid, 'shopping', id, data); }
+  });
+}
+
+/* ----- Resumen de gastos ----- */
+const monthTotal = (ym) => priced().filter((x) => monthOf(x.at) === ym).reduce((s, x) => s + Number(x.price), 0);
+
+function spendCard() {
+  if (!priced().length) return null;
+  const ym = monthOf(Date.now());
+  const prev = monthTotal(shiftMonth(ym, -1));
+  return h('button', { class: 'spend-card', onclick: () => { state.spendMonth = ym; renderSpend(); $('#spend-dialog').showModal(); } },
+    h('div', {},
+      h('small', {}, `Gastado en ${monthName(ym).split(' ')[0].toLowerCase()}`),
+      h('b', {}, fmtMoney(monthTotal(ym))),
+      prev ? h('small', {}, `El mes pasado: ${fmtMoney(prev)}`) : null),
+    h('span', { class: 'link' }, 'Ver detalle'));
+}
+
+function renderSpend() {
+  const ym = state.spendMonth || monthOf(Date.now());
+  const list = priced().filter((x) => monthOf(x.at) === ym);
+  const total = list.reduce((s, x) => s + Number(x.price), 0);
+  const prev = monthTotal(shiftMonth(ym, -1));
+  $('#spend-month').textContent = monthName(ym);
+  $('#spend-next').disabled = ym >= monthOf(Date.now());
+
+  const bars = (rows) => {
+    const max = Math.max(...rows.map(([, v]) => v), 1);
+    return rows.map(([label, v, sub]) => h('div', { class: 'bar-row' },
+      h('div', { class: 'top' }, h('span', {}, label, sub ? h('span', { class: 'muted' }, ` · ${sub}`) : null), h('b', {}, fmtMoney(v))),
+      h('div', { class: 'bar' }, h('i', { style: `width:${Math.max(2, (v / max) * 100)}%` }))));
+  };
+  const sumBy = (keyFn) => {
+    const m = new Map();
+    for (const x of list) { const k = keyFn(x); m.set(k, (m.get(k) || 0) + Number(x.price)); }
+    return [...m.entries()].sort((a, b) => b[1] - a[1]);
+  };
+
+  // Cambios de precio: cada producto comprado este mes contra su compra anterior.
+  const changes = [];
+  const seen = new Set();
+  for (const x of [...list].reverse()) {
+    if (seen.has(x.key)) continue;
+    seen.add(x.key);
+    const prevBuy = lastPriced(x.key, x.at);
+    if (!prevBuy || prevBuy.unit !== x.unit) continue;
+    const pct = Math.round(((x.price / x.qty) / (prevBuy.price / prevBuy.qty) - 1) * 100);
+    if (Math.abs(pct) >= 5) changes.push([x, prevBuy, pct]);
+  }
+  changes.sort((a, b) => b[2] - a[2]);
+
+  const body = [
+    h('div', { class: 'spend-total' },
+      h('b', {}, fmtMoney(total)),
+      h('small', {}, list.length
+        ? `${list.length} compra${list.length > 1 ? 's' : ''} con precio${prev ? ` · mes anterior ${fmtMoney(prev)}` : ''}`
+        : 'Sin compras con precio este mes')),
+  ];
+  if (list.length) {
+    body.push(group('Por categoría', bars(sumBy((x) => x.category || 'Otros'))));
+    const byProduct = sumBy((x) => x.key).slice(0, 8).map(([k, v]) => {
+      const x = list.find((y) => y.key === k);
+      return [x.name, v, x.brand];
+    });
+    body.push(group('Lo que más gastaron', bars(byProduct)));
+    if (changes.length) {
+      body.push(group('Cambios de precio', changes.map(([x, p, pct]) => h('div', { class: 'row' },
+        h('div', { class: 'row-main' },
+          h('div', { class: 'row-title' }, x.name, x.brand ? h('span', { class: 'muted' }, ` · ${x.brand}`) : null),
+          h('div', { class: 'row-sub' }, `${fmtMoney(p.price / p.qty)} → ${fmtMoney(x.price / x.qty)} por ${unitName(x.unit)}`)),
+        h('span', { class: `tag ${pct > 0 ? 'warn' : 'neutral'}` }, `${pct > 0 ? '+' : ''}${pct}%`)))));
+    }
+    body.push(group('Compras del mes', [...list].reverse().map((x) => h('div', { class: 'row' },
+      h('div', { class: 'row-main' },
+        h('div', { class: 'row-title' }, x.name, x.brand ? h('span', { class: 'muted' }, ` · ${x.brand}`) : null),
+        h('div', { class: 'row-sub' }, `${new Date(x.at).toLocaleDateString('es-AR')} · ${fmtNum(x.qty)} ${x.unit}${x.by ? ` · ${x.by}` : ''}`)),
+      h('b', {}, fmtMoney(x.price)))), String(list.length)));
+  }
+  $('#spend-body').replaceChildren(...body);
+}
+
+function shareList() {
+  const lines = [
+    ...shoppingAuto().map((p) => `• ${p.name}${p.brand ? ` (${p.brand})` : ''}: ${fmtNum(toBuy(p))} ${p.unit}`),
+    ...state.shopping.map((s) => `• ${s.name}${Number(s.quantity) > 1 ? `: ${fmtNum(s.quantity)} ${s.unit}` : ''}`),
+  ];
+  if (!lines.length) return toast('La lista está vacía.');
+  const text = `Lista de compras\n${lines.join('\n')}`;
+  if (navigator.share) navigator.share({ title: 'Lista de compras', text }).catch(() => {});
+  else copyText(text, 'Lista copiada: pegala en WhatsApp.');
+}
+
+function copyText(text, okMsg) {
+  navigator.clipboard?.writeText(text).then(() => toast(okMsg), () => toast('No se pudo copiar.'))
+    ?? toast('No se pudo copiar.');
+}
+
+/* =========================================================================
+   Ajustes
+   ========================================================================= */
+function updateSettings(patch) {
+  be.updateHousehold(state.hid, { settings: { ...S(), ...patch } });
+}
+
+function renderSettings() {
+  const v = $('#view');
+  // Si se está escribiendo en un campo, no redibujamos (evita perder lo tipeado).
+  if (v.dataset.tab === 'settings' && v.contains(document.activeElement) && document.activeElement.tagName === 'INPUT') return;
+  v.dataset.tab = 'settings';
+
+  const s = S();
+  const hh = state.household || {};
+  const code = state.hid ? `${state.hid.slice(0, 4)}-${state.hid.slice(4)}` : '';
+  const setting = (title, desc, control) => h('div', { class: 'setting' },
+    h('div', { class: 'label' }, h('b', {}, title), desc ? h('small', {}, desc) : null), control);
+  const numInput = (value, onSave, min = 0) => h('input', {
+    type: 'number', inputmode: 'decimal', min, step: 'any', value,
+    onchange: (e) => {
+      const n = num(e.target.value);
+      if (e.target.value === '' || n < min) { e.target.value = value; return; }
+      onSave(n);
+      toast('Guardado');
+    },
+  });
+  const perm = 'Notification' in window ? Notification.permission : 'unsupported';
+
+  v.replaceChildren(
+    group('Despensa', [
+      setting('Nombre', null, h('input', {
+        type: 'text', value: hh.name || '',
+        onchange: (e) => { const name = e.target.value.trim(); if (name) { be.updateHousehold(state.hid, { name }); toast('Guardado'); } },
+      })),
+      setting('Código para invitar', 'Compartilo para que la otra persona se sume.',
+        h('div', { class: 'inline', style: 'align-items:center' },
+          h('span', { class: 'code' }, code),
+          h('button', { class: 'icon-btn', 'aria-label': 'Copiar código', onclick: () => copyText(code, 'Código copiado.') }, icon('copy', 18)),
+          navigator.share ? h('button', {
+            class: 'icon-btn', 'aria-label': 'Compartir código',
+            onclick: () => navigator.share({ text: `Sumate a nuestra despensa con el código ${code}: ${location.origin}${location.pathname}` }).catch(() => {}),
+          }, icon('share', 18)) : null)),
+      setting('Integrantes', Object.values(hh.memberNames || {}).join(', ') || '—', null),
+    ]),
+    group('Alertas', [
+      setting('Stock mínimo por defecto', 'Se propone al cargar un producto nuevo. Cada producto puede tener el suyo.',
+        numInput(s.minStockDefault, (n) => updateSettings({ minStockDefault: n }))),
+      setting('Anticipación de vencimientos', 'Días antes de la fecha en que se avisa.',
+        numInput(s.expiryWarnDays, (n) => updateSettings({ expiryWarnDays: Math.round(n) }), 1)),
+      setting('Activar alerta en todos', 'Aplica el mínimo por defecto a los productos que no tienen alerta.',
+        h('button', { class: 'btn', onclick: applyDefaultMin }, 'Aplicar')),
+      setting('Mínimos según el consumo', 'Para los productos que la app ya conoce: lo que consumen en una semana.',
+        h('button', { class: 'btn', onclick: applySuggestedMins }, 'Ajustar')),
+      setting('Notificaciones', {
+        granted: 'Activadas en este dispositivo. Un aviso por día al abrir la app.',
+        denied: 'Bloqueadas. Habilitalas desde la configuración del navegador.',
+        unsupported: 'No disponibles. En iPhone, primero instalá la app en la pantalla de inicio.',
+      }[perm] || 'Recibí un aviso diario con vencimientos y faltantes.',
+      perm === 'default' ? h('button', { class: 'btn', onclick: enableNotifications }, icon('bell', 16), 'Activar') : null),
+    ]),
+    listEditor('Categorías', 'categories', 'category'),
+    listEditor('Ubicaciones', 'locations', 'location'),
+    catalogEditor(),
+    group('Apariencia', [
+      setting('Tema', null, h('div', { class: 'segmented' },
+        [['auto', 'Automático'], ['light', 'Claro'], ['dark', 'Oscuro']].map(([val, t]) => h('button', {
+          class: (localStorage.getItem('theme') || 'auto') === val ? 'active' : '',
+          onclick: () => { localStorage.setItem('theme', val); applyTheme(); v.dataset.tab = ''; renderSettings(); },
+        }, t)))),
+    ]),
+    group('Cuenta', [
+      setting(state.user.name, state.user.email, h('button', { class: 'btn', onclick: () => be.signOut() }, icon('logout', 16), 'Salir')),
+      setting('Exportar inventario', 'Planilla para Excel o Google Sheets.', h('button', { class: 'btn', onclick: exportCSV }, icon('download', 16), 'Exportar')),
+    ]),
+    h('p', { class: 'footnote' }, be.demo ? 'Modo demo: los datos quedan solo en este navegador.' : 'Despensa'),
+  );
+}
+
+function listEditor(title, key, field) {
+  const items = S()[key];
+  const used = (name) => state.products.filter((p) => p[field] === name).length;
+  return h('section', { class: 'group' },
+    h('div', { class: 'group-title' }, h('span', {}, title)),
+    h('div', { class: 'list-card' },
+      h('div', { class: 'pills' }, items.map((name) => h('span', { class: 'pill' }, name,
+        h('button', {
+          'aria-label': `Quitar ${name}`,
+          onclick: () => {
+            const n = used(name);
+            if (n) return toast(`No se puede quitar: ${n} producto${n > 1 ? 's usan' : ' usa'} “${name}”.`);
+            if (items.length <= 1) return toast('Tiene que quedar al menos una.');
+            updateSettings({ [key]: items.filter((x) => x !== name) });
+          },
+        }, icon('x', 14))))),
+      h('form', {
+        class: 'add-row',
+        onsubmit: (e) => {
+          e.preventDefault();
+          const input = e.target.elements.n;
+          const val = input.value.trim();
+          if (!val) return;
+          if (items.some((x) => norm(x) === norm(val))) return toast('Ya existe.');
+          input.value = '';
+          input.blur();
+          updateSettings({ [key]: [...items, val] });
+        },
+      },
+      h('input', { name: 'n', placeholder: key === 'categories' ? 'Nueva categoría' : 'Nueva ubicación', autocomplete: 'off' }),
+      h('button', { class: 'btn', type: 'submit' }, 'Agregar'))));
+}
+
+function catalogEditor() {
+  const items = catalog().sort((a, b) => a.name.localeCompare(b.name, 'es') || (b.uses || 0) - (a.uses || 0));
+  return h('section', { class: 'group' },
+    h('div', { class: 'group-title' }, h('span', {}, 'Productos recordados'), h('span', {}, String(items.length))),
+    h('div', { class: 'list-card' },
+      items.length
+        ? h('div', { class: 'pills' }, items.map((c) => h('span', { class: 'pill' },
+          c.brand ? `${c.name} · ${c.brand}` : c.name,
+          h('button', {
+            'aria-label': `Olvidar ${c.name}${c.brand ? ' ' + c.brand : ''}`,
+            onclick: () => {
+              const { key, ...data } = c;
+              forget(c);
+              toast(`Olvidado: ${c.name}`, 'Deshacer', () => be.patchHousehold(state.hid, { [`catalog.${key}`]: data }));
+            },
+          }, icon('x', 14)))))
+        : h('p', { class: 'hint', style: 'padding:12px 14px;margin:0' }, 'Cada producto que cargues queda recordado, con todas las marcas que compren.')));
+}
+
+function applySuggestedMins() {
+  const changes = state.products.map((p) => [p, suggestedMin(p)]).filter(([p, sug]) => sug && sug !== Number(p.minStock));
+  if (!changes.length) return toast('Todavía no hay consumo suficiente: hace falta usar los productos (botón −) durante una semana.');
+  const list = changes.slice(0, 6).map(([p, sug]) => `• ${p.name}: ${fmtNum(Number(p.minStock) || 0)} → ${fmtNum(sug)} ${p.unit}`).join('\n');
+  if (!confirm(`¿Ajustar el stock mínimo de ${changes.length} producto${changes.length > 1 ? 's' : ''}?\n\n${list}${changes.length > 6 ? '\n…' : ''}`)) return;
+  const before = changes.map(([p]) => [p.id, Number(p.minStock) || 0]);
+  changes.forEach(([p, sug]) => saveProduct(p.id, { minStock: sug }));
+  toast('Mínimos ajustados', 'Deshacer', () => before.forEach(([id, m]) => saveProduct(id, { minStock: m })));
+}
+
+function applyDefaultMin() {
+  const min = S().minStockDefault;
+  const targets = state.products.filter((p) => !(Number(p.minStock) > 0));
+  if (!targets.length) return toast('Todos los productos ya tienen alerta.');
+  if (!(min > 0)) return toast('Primero poné un stock mínimo por defecto mayor a 0.');
+  if (!confirm(`¿Activar la alerta (mínimo ${fmtNum(min)}) en ${targets.length} producto${targets.length > 1 ? 's' : ''}?`)) return;
+  targets.forEach((p) => saveProduct(p.id, { minStock: min }));
+  toast('Listo');
+}
+
+function applyTheme() {
+  const t = localStorage.getItem('theme') || 'auto';
+  const dark = t === 'dark' || (t === 'auto' && matchMedia('(prefers-color-scheme: dark)').matches);
+  document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+  $('meta[name=theme-color]').content = dark ? '#121412' : '#f5f3ef';
+}
+
+function exportCSV() {
+  const cols = [['name', 'Producto'], ['brand', 'Marca'], ['quantity', 'Cantidad'], ['unit', 'Unidad'], ['location', 'Ubicación'],
+    ['category', 'Categoría'], ['expiry', 'Vencimiento'], ['minStock', 'Stock mínimo'], ['barcode', 'Código'], ['notes', 'Notas']];
+  const cell = (v) => {
+    let s = v == null ? '' : String(v);
+    if (/^[=+\-@]/.test(s)) s = `'${s}`; // evita que Excel lo interprete como fórmula
+    return /[;"\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+  };
+  const rows = [...state.products].sort((a, b) => a.name.localeCompare(b.name, 'es')).map((p) => cols.map(([k]) =>
+    cell(k === 'quantity' || k === 'minStock' ? String(p[k] ?? '').replace('.', ',') : k === 'expiry' && p.expiry ? fmtDate(p.expiry) : p[k])).join(';'));
+  const csv = '﻿' + [cols.map((c) => c[1]).join(';'), ...rows].join('\r\n');
+  const a = h('a', { href: URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' })), download: `despensa-${toISO(new Date())}.csv` });
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+
+/* =========================================================================
+   Editor de producto
+   ========================================================================= */
+function fillSelect(sel, list, current) {
+  const opts = current && !list.includes(current) ? [...list, current] : list;
+  sel.replaceChildren(...opts.map((v) => h('option', { value: v }, v)));
+}
+
+function syncAlertRow() {
+  const f = $('#edit-form');
+  $('#min-row').hidden = !f.elements.alertOn.checked;
+  $('#min-unit').textContent = f.elements.unit.value;
+}
+
+/**
+ * Abre el formulario. opts.newLot: suma una tanda vacía de esa cantidad (al escanear algo que ya tienen).
+ * El precio se pide al cargar un producto nuevo o al sumar una tanda.
+ */
+function openEditor(p, prefill = {}, note = '', opts = {}) {
+  state.editing = p;
+  const f = $('#edit-form');
+  const s = S();
+  const v = {
+    name: '', brand: '', quantity: 1, unit: 'u', location: s.locations[0],
+    category: s.categories.includes('Otros') ? 'Otros' : s.categories[0],
+    minStock: s.minStockDefault, expiry: '', barcode: '', notes: '',
+    ...(p || {}), ...prefill,
+  };
+  fillSelect(f.elements.location, s.locations, v.location);
+  fillSelect(f.elements.category, s.categories, v.category);
+  fillSelect(f.elements.unit, Object.keys(UNITS), v.unit);
+  for (const k of ['name', 'brand', 'quantity', 'unit', 'location', 'category', 'expiry', 'barcode', 'notes']) f.elements[k].value = v[k] ?? '';
+  const alertOn = Number(v.minStock) > 0;
+  f.elements.alertOn.checked = alertOn;
+  f.elements.minStock.value = alertOn ? v.minStock : (s.minStockDefault || 1);
+  syncAlertRow();
+
+  // Tandas: con más de una (o al sumar una nueva) se muestran una por una.
+  const lots = p ? lotsOf(p) : [];
+  if (opts.newLot) setLotMode([...lots, { q: opts.newLot, e: '' }]);
+  else setLotMode(lots.length > 1 ? lots : null);
+
+  state.photoDraft = undefined;
+  state.buying = !p || !!opts.newLot || !!opts.buying;
+  $('#price-field').hidden = !state.buying;
+  f.elements.price.value = '';
+  updatePriceHint();
+  renderMinHint();
+
+  const brands = [...new Set([...state.products, ...catalog()].map((x) => x.brand).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'es'));
+  $('#brand-list').replaceChildren(...brands.map((b) => h('option', { value: b })));
+  renderSuggest();
+
+  $('#edit-title').textContent = p ? 'Editar producto' : 'Nuevo producto';
+  $('#delete-btn').hidden = !p;
+  $('#to-list-btn').hidden = !p;
+  $('#edit-note').hidden = !note;
+  $('#edit-note').textContent = note;
+  const last = p && lastPriced(catKey(p.name, p.brand));
+  const r = p && rateOf(p);
+  $('#edit-meta').textContent = [
+    r ? `Consumen ${fmtPer(r, p.unit)}` : null,
+    last ? `Último precio: ${fmtMoney(last.price / last.qty)} por ${unitName(last.unit)} (${timeAgo(last.at)})` : null,
+    p?.updatedBy ? `Última modificación: ${p.updatedBy}, ${timeAgo(p.updatedAt)}` : null,
+  ].filter(Boolean).join(' · ');
+  $('#edit-dialog').showModal();
+  f.scrollTop = 0;
+  if (!p && !v.name) f.elements.name.focus();
+  else if (opts.newLot) $$('#lots-rows input[type=date]').pop()?.focus();
+}
+
+/* ----- Tandas en el formulario ----- */
+function setLotMode(lots) {
+  state.lotMode = !!lots;
+  $('#lots-box').hidden = !lots;
+  $('#qty-field').hidden = !!lots;
+  $('#expiry-block').hidden = !!lots;
+  if (lots) renderLotRows(lots);
+}
+
+function renderLotRows(lots) {
+  $('#lots-rows').replaceChildren(...lots.map((l) => h('div', { class: 'lot-row' },
+    h('input', { type: 'number', inputmode: 'decimal', min: 0, step: 'any', value: l.q, 'aria-label': 'Cantidad de la tanda', oninput: syncLotsLegend }),
+    h('input', { type: 'date', value: l.e || '', 'aria-label': 'Vencimiento de la tanda' }),
+    h('button', {
+      type: 'button', class: 'icon-btn', 'aria-label': 'Quitar tanda',
+      onclick: (e) => { e.currentTarget.parentElement.remove(); syncLotsLegend(); },
+    }, icon('x', 16)))));
+  syncLotsLegend();
+}
+
+function readLots() {
+  return $$('#lots-rows .lot-row').map((row) => {
+    const [q, d] = row.querySelectorAll('input');
+    return { q: Math.max(0, round(num(q.value))), e: d.value || null };
+  }).filter((l) => l.q > 0);
+}
+
+function syncLotsLegend() {
+  const total = readLots().reduce((s, l) => s + l.q, 0);
+  $('#lots-legend').textContent = `Tandas · en total ${fmtNum(round(total))} ${$('#edit-form').elements.unit.value}`;
+  updatePriceHint();
+}
+
+/** Cantidad que se está comprando ahora (para el precio). */
+function buyingQty() {
+  const f = $('#edit-form');
+  const total = state.lotMode ? readLots().reduce((s, l) => s + l.q, 0) : num(f.elements.quantity.value);
+  return Math.max(0, round(total - (state.editing ? Number(state.editing.quantity) || 0 : 0)));
+}
+
+function updatePriceHint() {
+  const f = $('#edit-form');
+  const el = $('#price-hint');
+  if (!state.buying) { el.hidden = true; return; }
+  const name = f.elements.name.value.trim();
+  const hint = name ? priceHint(catKey(name, f.elements.brand.value.trim()), buyingQty(), num(f.elements.price.value), f.elements.unit.value) : null;
+  el.hidden = !hint;
+  el.className = `hint${hint?.cls ? ' ' + hint.cls : ''}`;
+  el.textContent = hint?.text || '';
+}
+
+/** Stock mínimo sugerido según lo que consumen. */
+function renderMinHint() {
+  const p = state.editing;
+  const box = $('#min-hint');
+  const sug = p && suggestedMin(p);
+  box.hidden = !sug;
+  if (!sug) return;
+  const f = $('#edit-form');
+  box.replaceChildren(
+    h('span', {}, `Consumen ${fmtPer(rateOf(p), p.unit)}. Para que alcance una semana: ${fmtNum(sug)} ${p.unit}.`),
+    h('button', {
+      type: 'button', class: 'link small', onclick: () => {
+        f.elements.alertOn.checked = true;
+        f.elements.minStock.value = sug;
+        syncAlertRow();
+      },
+    }, 'Usar'));
+}
+
+/* ----- Foto en el formulario ----- */
+function renderPhotoEdit() {
+  const f = $('#edit-form');
+  const name = f.elements.name.value.trim();
+  const brand = f.elements.brand.value.trim();
+  const draft = state.photoDraft;
+  const src = draft ? draft.t : draft === null ? null : thumbOf(name, brand);
+  const prev = $('#photo-preview');
+  prev.hidden = !src;
+  if (src) prev.querySelector('img').src = src;
+  $('#photo-pick-text').textContent = src ? 'Cambiar foto' : 'Agregar foto';
+  $('#photo-remove').hidden = !(draft || (draft === undefined && state.thumbs.has(catKey(name, brand))));
+}
+
+async function pickPhoto(e) {
+  const file = e.target.files?.[0];
+  e.target.value = '';
+  if (!file) return;
+  $('#photo-pick-text').textContent = 'Procesando…';
+  try {
+    state.photoDraft = await photoFromFile(file);
+  } catch {
+    toast('No se pudo leer esa imagen.');
+  }
+  renderPhotoEdit();
+}
+
+/** Aplica la foto elegida (o quitada) al guardar el producto. */
+function applyPhotoDraft(key, oldKey) {
+  const draft = state.photoDraft;
+  if (draft) savePhoto(key, draft);
+  else if (draft === null) removePhoto(oldKey || key);
+  else if (oldKey && oldKey !== key) movePhoto(oldKey, key);
+  state.photoDraft = undefined;
+}
+
+/** Sugerencias del formulario: productos recordados y marcas alternativas. */
+function renderSuggest() {
+  const f = $('#edit-form');
+  renderPhotoEdit();
+  const name = f.elements.name.value;
+  const q = norm(name);
+  const box = $('#name-suggest');
+  const byName = catalogByName();
+  let items = [];
+  let label = '';
+  if (!state.editing) {
+    if (!q) { items = byName.slice(0, 8); label = 'Lo de siempre'; }
+    else if (!byName.some((x) => norm(x.c.name) === q)) {
+      items = byName.filter((x) => norm(x.c.name).includes(q)).slice(0, 6);
+      label = 'Recordados';
+    }
+  }
+  box.hidden = !items.length;
+  box.replaceChildren(...(items.length ? [
+    h('div', { class: 'suggest-label' }, label),
+    h('div', { class: 'suggest-list' }, items.map(({ c, count }) => h('button', {
+      type: 'button', class: 'chip', onclick: () => applySuggestion(c),
+    }, thumbEl(c, { small: true }), c.name, c.brand ? h('small', {}, c.brand + (count > 1 ? ` +${count - 1}` : '')) : null))),
+  ] : []));
+
+  const bbox = $('#brand-suggest');
+  const variants = q ? variantsOf(name) : [];
+  const brand = norm(f.elements.brand.value);
+  const show = variants.length > 1 || (variants.length === 1 && norm(variants[0].brand) !== brand);
+  bbox.hidden = !show;
+  bbox.replaceChildren(...(show ? [
+    h('div', { class: 'suggest-label' }, variants.length > 1 ? 'Marcas que compran' : 'La de siempre'),
+    h('div', { class: 'suggest-list' }, variants.map((c, i) => h('button', {
+      type: 'button',
+      class: `chip${i === 0 ? ' usual' : ''}${norm(c.brand) === brand ? ' active' : ''}`,
+      onclick: () => {
+        if (!state.editing) return applySuggestion(c);
+        f.elements.brand.value = c.brand || '';
+        f.elements.barcode.value = c.barcode || '';
+        renderSuggest();
+      },
+    }, c.brand || 'Sin marca', i === 0 && variants.length > 1 ? h('small', {}, 'habitual') : null))),
+  ] : []));
+}
+
+function applySuggestion(c) {
+  const f = $('#edit-form');
+  const data = fromCatalog(c);
+  for (const k of ['name', 'brand', 'unit', 'location', 'category', 'barcode']) if (k in data || k === 'brand' || k === 'barcode') f.elements[k].value = data[k] ?? '';
+  const min = Number(c.minStock) || 0;
+  f.elements.alertOn.checked = min > 0;
+  if (min > 0) f.elements.minStock.value = min;
+  syncAlertRow();
+  renderSuggest();
+}
+
+function saveEditor(e) {
+  e.preventDefault();
+  const f = e.target;
+  const val = (k) => f.elements[k].value;
+  const name = val('name').trim();
+  if (!name) { f.elements.name.focus(); toast('Escribí el nombre del producto.'); return; }
+  const qty = Math.max(0, round(num(val('quantity'))));
+  const lots = state.lotMode ? readLots() : (qty > 0 ? [{ q: qty, e: val('expiry') || null }] : []);
+  const row = {
+    name,
+    brand: val('brand').trim(),
+    ...lotsPatch(lots),
+    unit: val('unit'),
+    location: val('location'),
+    category: val('category'),
+    minStock: f.elements.alertOn.checked ? Math.max(0, num(val('minStock'))) : 0,
+    barcode: val('barcode').trim() || null,
+    notes: val('notes').trim(),
+    updatedAt: Date.now(),
+    updatedBy: state.user.name,
+  };
+  const price = num(val('price'));
+  const bought = state.buying ? buyingQty() : 0;
+  const close = () => $('#edit-dialog').close();
+
+  if (state.editing) {
+    be.update(state.hid, 'products', state.editing.id, row);
+    applyPhotoDraft(catKey(row.name, row.brand), catKey(state.editing.name, state.editing.brand));
+    remember(row, bought > 0);
+    if (bought > 0) recordPurchase(row, bought, price);
+    close();
+    toast('Guardado');
+    return;
+  }
+
+  // ¿Ya existe? Ofrecer sumar la cantidad en vez de duplicar.
+  const dup = state.products.find((p) => (row.barcode && p.barcode === row.barcode) ||
+    (norm(p.name) === norm(row.name) && norm(p.brand) === norm(row.brand)));
+  if (dup && confirm(`Ya tenés “${dup.name}${dup.brand ? ` ${dup.brand}` : ''}”. ¿Sumar ${fmtNum(row.quantity)} ${row.unit} a ese producto en vez de crear otro?`)) {
+    // Cada fecha queda como una tanda aparte.
+    const merged = row.lots.reduce((acc, l) => addLot(acc, l.q, l.e), lotsOf(dup));
+    const patch = lotsPatch(merged);
+    saveProduct(dup.id, patch);
+    applyPhotoDraft(catKey(dup.name, dup.brand));
+    remember(dup);
+    recordPurchase(dup, row.quantity, price);
+    close();
+    toast(`${dup.name}: ahora hay ${fmtNum(patch.quantity)} ${dup.unit}`);
+    return;
+  }
+
+  be.add(state.hid, 'products', { ...row, createdAt: Date.now() });
+  applyPhotoDraft(catKey(row.name, row.brand));
+  remember(row);
+  recordPurchase(row, row.quantity, price);
+  close();
+  toast(`Agregado: ${row.name}`);
+}
+
+function deleteEditing() {
+  const p = state.editing;
+  if (!p) return;
+  const { id, ...data } = p;
+  $('#edit-dialog').close();
+  be.remove(state.hid, 'products', id);
+  toast(`Eliminado: ${p.name}`, 'Deshacer', () => be.set(state.hid, 'products', id, data));
+}
+
+function addEditingToList() {
+  const p = state.editing;
+  if (!p) return;
+  if (state.shopping.some((s) => s.productId === p.id)) return toast('Ya está en la lista.');
+  be.add(state.hid, 'shopping', {
+    name: p.name, quantity: toBuy(p), unit: p.unit, productId: p.id,
+    addedBy: state.user.name, createdAt: Date.now(),
+  });
+  $('#edit-dialog').close();
+  toast('Agregado a compras');
+}
+
+/* =========================================================================
+   Código de barras
+   ========================================================================= */
+async function scanAndHandle() {
+  const code = await scan();
+  if (!code) return;
+  const existing = state.products.find((p) => p.barcode === code);
+  if (existing) {
+    if (existing.expiry) {
+      openEditor(existing, {}, 'Ya lo tenías: agregué una tanda nueva. Poné su vencimiento y guardá.', { newLot: step(existing.unit) });
+    } else {
+      openEditor(existing, { quantity: round(Number(existing.quantity) + step(existing.unit)) },
+        'Ya lo tenías: sumé uno a la cantidad. Revisá y guardá.', { buying: true });
+    }
+    return;
+  }
+  const known = catalogByBarcode(code);
+  if (known) {
+    openEditor(null, fromCatalog(known), 'Lo reconocí de compras anteriores. Revisá cantidad y vencimiento.');
+    return;
+  }
+  toast('Buscando el producto…');
+  const info = await lookupBarcode(code);
+  openEditor(null, { barcode: code, ...(info || {}) }, info ? '' : 'No lo encontré en la base pública: completá los datos.');
+}
+
+const CATEGORY_HINTS = [
+  [/frozen|congelad/, 'Congelados'],
+  [/dair|milk|yogh?urt|chees|lacteo/, 'Lácteos'],
+  [/meat|poultr|fish|seafood|carne/, 'Carnes'],
+  [/canned|conserv/, 'Conservas'],
+  [/beverage|drink|water|juice|soda|bebida/, 'Bebidas'],
+  [/snack|sweet|chocolate|cand|biscuit|cookie|dulce/, 'Snacks y dulces'],
+  [/fruit|vegetable|verdura/, 'Frutas y verduras'],
+  [/pasta|rice|cereal|flour|oil|sugar|coffee|tea|mate|legume|condiment|sauce/, 'Almacén'],
+  [/clean|detergent|limpieza/, 'Limpieza'],
+  [/hygien|shampoo|soap|toothpaste|higiene/, 'Higiene'],
+];
+
+/** Busca el producto en Open Food Facts (base abierta y gratuita). */
+async function lookupBarcode(code) {
+  try {
+    const r = await fetch(`https://world.openfoodfacts.org/api/v2/product/${encodeURIComponent(code)}.json?fields=product_name,product_name_es,brands,quantity,categories_tags`);
+    if (!r.ok) return null;
+    const { status, product } = await r.json();
+    if (status !== 1 || !product) return null;
+    let name = (product.product_name_es || product.product_name || '').trim();
+    if (!name) return null;
+    const brand = (product.brands || '').split(',')[0].trim();
+    if (product.quantity && !norm(name).includes(norm(product.quantity))) name += ` ${product.quantity}`;
+    const tags = (product.categories_tags || []).join(' ');
+    const category = CATEGORY_HINTS.find(([re, cat]) => re.test(tags) && S().categories.includes(cat))?.[1];
+    return { name, brand, ...(category ? { category } : {}) };
+  } catch {
+    return null;
+  }
+}
+
+let scanSession = null;
+
+/** Abre la cámara y devuelve el código leído (o null si se cancela). */
+function scan() {
+  return new Promise(async (resolve) => {
+    const dlg = $('#scan-dialog');
+    const video = $('#scan-video');
+    const status = $('#scan-status');
+    scanSession = { resolve, stream: null, timer: null, controls: null };
+    status.textContent = 'Apuntá al código de barras';
+    dlg.showModal();
+    if (!navigator.mediaDevices?.getUserMedia) {
+      status.textContent = 'La cámara necesita una conexión segura (https). Podés escribir el número abajo.';
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' }, audio: false });
+      if (!scanSession) { stream.getTracks().forEach((t) => t.stop()); return; }
+      scanSession.stream = stream;
+      video.srcObject = stream;
+      await video.play();
+
+      if ('BarcodeDetector' in window) {
+        const det = new window.BarcodeDetector({ formats: BARCODE_FORMATS });
+        const tick = async () => {
+          if (!scanSession) return;
+          try {
+            const [hit] = await det.detect(video);
+            if (hit?.rawValue) return stopScan(hit.rawValue);
+          } catch { /* cuadro todavía no listo */ }
+          scanSession.timer = setTimeout(tick, 150);
+        };
+        tick();
+      } else {
+        // iPhone y navegadores sin lector nativo: librería ZXing.
+        status.textContent = 'Preparando el lector…';
+        const { BrowserMultiFormatReader } = await import('https://esm.sh/@zxing/browser@0.1.5');
+        if (!scanSession) return;
+        status.textContent = 'Apuntá al código de barras';
+        scanSession.controls = await new BrowserMultiFormatReader().decodeFromStream(stream, video, (res) => {
+          if (res && scanSession) stopScan(res.getText());
+        });
+      }
+    } catch (err) {
+      status.textContent = err?.name === 'NotAllowedError'
+        ? 'Sin permiso para usar la cámara. Podés escribir el número abajo.'
+        : 'No se pudo abrir la cámara. Podés escribir el número abajo.';
+    }
+  });
+}
+
+const BARCODE_FORMATS = ['ean_13', 'ean_8', 'upc_a', 'upc_e', 'code_128', 'code_39'];
+
+/** Lee el código de barras de una foto (de la galería o recién sacada). */
+async function decodePhoto(file) {
+  if ('BarcodeDetector' in window) {
+    try {
+      const bmp = await createImageBitmap(file);
+      const [hit] = await new window.BarcodeDetector({ formats: BARCODE_FORMATS }).detect(bmp);
+      bmp.close?.();
+      if (hit?.rawValue) return hit.rawValue;
+    } catch { /* probamos con ZXing */ }
+  }
+  const url = URL.createObjectURL(file);
+  try {
+    const { BrowserMultiFormatReader } = await import('https://esm.sh/@zxing/browser@0.1.5');
+    const res = await new BrowserMultiFormatReader().decodeFromImageUrl(url);
+    return res?.getText() || null;
+  } catch {
+    return null;
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
+function stopScan(code) {
+  const s = scanSession;
+  if (!s) return;
+  scanSession = null;
+  clearTimeout(s.timer);
+  try { s.controls?.stop(); } catch { /* ya detenido */ }
+  s.stream?.getTracks().forEach((t) => t.stop());
+  $('#scan-video').srcObject = null;
+  $('#scan-dialog').close();
+  if (code && navigator.vibrate) navigator.vibrate(60);
+  s.resolve(code);
+}
+
+/* =========================================================================
+   Notificaciones
+   ========================================================================= */
+async function enableNotifications() {
+  if (!('Notification' in window)) return toast('Este navegador no permite avisos.');
+  const perm = await Notification.requestPermission();
+  toast(perm === 'granted' ? 'Avisos activados' : 'Avisos no permitidos');
+  if (perm === 'granted') { localStorage.removeItem('lastNotify'); maybeNotify(); }
+  if (state.tab === 'settings') { $('#view').dataset.tab = ''; renderSettings(); }
+}
+
+/** Como máximo un aviso por día, al abrir la app, con vencimientos y faltantes. */
+async function maybeNotify() {
+  if (!('Notification' in window) || Notification.permission !== 'granted' || !state.household) return;
+  const today = new Date().toDateString();
+  if (localStorage.getItem('lastNotify') === today) return;
+  const expired = state.products.filter(isExpired).length;
+  const soon = state.products.filter(isSoon).length;
+  const low = state.products.filter((p) => isLow(p) || runsOutSoon(p)).length;
+  if (!expired && !soon && !low) return;
+  const body = [expired && `${expired} vencido${expired > 1 ? 's' : ''}`, soon && `${soon} por vencer`, low && `${low} para reponer`].filter(Boolean).join(' · ');
+  localStorage.setItem('lastNotify', today);
+  const reg = await navigator.serviceWorker?.getRegistration();
+  const opts = { body, icon: 'icons/icon-192.png', tag: 'despensa-diario' };
+  if (reg) reg.showNotification('Despensa', opts);
+  else new Notification('Despensa', opts);
+}

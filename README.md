@@ -1,0 +1,90 @@
+# Despensa
+
+Inventario compartido de la despensa para usar en pareja. Es una web app instalable (PWA): se abre en el celular y se agrega a la pantalla de inicio como cualquier app. Los cambios de uno los ve el otro al instante, y funciona aunque no haya señal.
+
+## Qué hace
+
+**Inventario**
+- Productos con **nombre, marca**, cantidad, unidad, ubicación, categoría, **vencimiento**, código de barras y notas.
+- Botones − / + en cada producto. El paso depende de la unidad: 1 u, 0,5 kg, 100 g, etc.
+- Resumen arriba con **vencidos**, **por vencer** y **para reponer**. Tocarlos filtra la lista.
+- Búsqueda por nombre, marca o código; filtro por ubicación; orden por ubicación, categoría, vencimiento, nombre o recientes.
+- Al cargar un producto que ya existe, ofrece sumar la cantidad en vez de duplicarlo, y conserva el vencimiento más próximo.
+- Cada producto muestra quién lo modificó por última vez y cuándo.
+- Si eliminás algo por error, aparece **Deshacer**.
+
+**Vencimientos**
+- Fecha con atajos: +1 semana, +1 mes, +3 meses, +6 meses, +1 año.
+- Los productos marcan "Vence en 3 d", "Vence hoy" o "Vencido". Los días de anticipación se configuran en Ajustes.
+
+**Alertas de stock**
+- Cada producto tiene su propia alerta: un interruptor y "Avisar si quedan menos de N".
+- En Ajustes se define el **stock mínimo por defecto** para productos nuevos. Hay un botón para aplicarlo a todos los que no tienen alerta.
+
+**Lista de compras**
+- Se arma sola con lo que bajó del mínimo e indica cuánto llevar.
+- Se pueden **agregar cosas a mano**. Si coinciden con un producto del inventario, al marcarlas como compradas se suman solas.
+- **Compartir la lista** por WhatsApp u otra app.
+
+**Escáner**
+- Lee el código de barras con la cámara y busca nombre, marca y categoría en [Open Food Facts](https://world.openfoodfacts.org).
+- Si el producto ya existe, le suma uno.
+- Si la cámara no anda, se puede escribir el número.
+
+**Ajustes**
+- Nombre de la despensa, código para invitar a tu pareja y lista de integrantes.
+- Categorías y ubicaciones editables.
+- Tema automático, claro u oscuro.
+- Notificaciones diarias.
+- Exportar el inventario a Excel (CSV).
+
+## Probarla ya (modo demo)
+
+```powershell
+powershell -ExecutionPolicy Bypass -File serve.ps1
+```
+
+Abrí <http://localhost:8080/?demo>. Los datos de ejemplo quedan solo en ese navegador.
+
+## Puesta en marcha con Firebase (unos 15 minutos, gratis)
+
+1. **Crear el proyecto**: entrá a <https://console.firebase.google.com>, tocá *Agregar proyecto* y seguí los pasos. Google Analytics no hace falta.
+2. **Activar el ingreso con email**: *Compilación → Authentication → Comenzar → Correo electrónico/contraseña → Habilitar*.
+3. **Crear la base de datos**: *Compilación → Firestore Database → Crear base de datos*. Elegí la ubicación `southamerica-east1` (San Pablo) y el **modo producción**.
+4. **Cargar las reglas de seguridad**: en *Firestore → Reglas*, reemplazá todo por el contenido de [`firestore.rules`](firestore.rules) y tocá *Publicar*.
+5. **Registrar la app web**: en *Configuración del proyecto (⚙) → Tus apps → `</>`*, poné un nombre y registrala. Copiá los valores de `firebaseConfig` en [`config.js`](config.js).
+6. **Publicarla** (la cámara necesita HTTPS) en Firebase Hosting, gratis y sin carteles de terceros. Con Node.js instalado:
+   - Una sola vez: `npx firebase-tools login` (entrás con tu cuenta de Google).
+   - Cada vez que cambie algo: `powershell -ExecutionPolicy Bypass -File publicar.ps1`. Queda en `https://<proyecto>.web.app`.
+7. **Dominios autorizados**: los de Firebase (`<proyecto>.web.app` y `.firebaseapp.com`) ya vienen autorizados. Si usás otro dominio, agregalo en *Authentication → Configuración → Dominios autorizados*.
+8. **Empezar a usarla**:
+   - Vos: abrí el link, creá tu cuenta y tocá **Crear una despensa**.
+   - En *Ajustes* vas a ver el **código para invitar** (ej: `ABCD-EFGH`). Pasáselo a tu novia.
+   - Ella: abre el link, crea su cuenta y toca **Unirme con un código**.
+9. **Instalarla en el celular**:
+   - **Android (Chrome)**: menú ⋮ → *Instalar aplicación*.
+   - **iPhone (Safari)**: Compartir → *Agregar a pantalla de inicio*. En iPhone, las notificaciones solo funcionan con la app instalada.
+
+### Seguridad
+
+- Solo los integrantes de una despensa pueden ver y modificar sus productos. Las reglas lo controlan en el servidor.
+- El código de invitación funciona como una llave: quien lo tenga puede sumarse. Hay un tope de 6 personas por despensa. No lo publiques.
+- Las claves de `config.js` son públicas por diseño en Firebase. Lo que protege los datos son las reglas.
+
+## Limitaciones actuales
+
+- Las notificaciones aparecen al abrir la app, como mucho una por día. Para recibirlas con la app cerrada hace falta Firebase Cloud Messaging más una función programada (plan Blaze de Firebase).
+- Un producto tiene una sola fecha de vencimiento. Si tenés dos paquetes con fechas distintas, cargalos como dos productos o anotá la más próxima.
+
+## Estructura
+
+| Archivo | Qué es |
+|---|---|
+| `index.html`, `styles.css`, `icons.js` | Pantallas, estilos e íconos |
+| `app.js` | Lógica de la app |
+| `firebase-data.js` | Conexión con Firebase (ingreso y base de datos) |
+| `demo.js` | Modo demo, misma interfaz que Firebase pero en el navegador |
+| `config.js` | Claves de Firebase y valores iniciales (categorías, ubicaciones, unidades) |
+| `firestore.rules` | Reglas de seguridad de la base de datos |
+| `sw.js`, `manifest.webmanifest`, `icons/` | Lo que la hace instalable y usable sin conexión |
+| `serve.ps1` | Servidor local para probar en la PC |

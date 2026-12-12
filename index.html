@@ -1,0 +1,273 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#f5f3ef">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="Despensa">
+  <title>Despensa</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icons/icon-192.png">
+  <link rel="apple-touch-icon" href="icons/icon-192.png">
+  <link rel="stylesheet" href="styles.css">
+  <script>
+    // Aplica el tema antes de dibujar para evitar parpadeo.
+    (function () {
+      var t = localStorage.getItem('theme') || 'auto';
+      var dark = t === 'dark' || (t === 'auto' && matchMedia('(prefers-color-scheme: dark)').matches);
+      document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+    })();
+  </script>
+  <script type="module" src="app.js"></script>
+</head>
+<body>
+  <!-- Falta configurar -->
+  <section id="screen-setup" class="screen" hidden>
+    <div class="panel">
+      <h1 class="brand">Despensa</h1>
+      <p class="brand-sub">Falta conectar Firebase. Completá <code>config.js</code> siguiendo el README.</p>
+      <a class="btn block" href="?demo">Ver la demo</a>
+    </div>
+  </section>
+
+  <!-- Ingreso / registro -->
+  <section id="screen-auth" class="screen" hidden>
+    <div class="panel">
+      <h1 class="brand">Despensa</h1>
+      <p class="brand-sub" id="auth-sub">Ingresá para ver tu inventario.</p>
+      <form id="auth-form" class="stack" novalidate>
+        <label class="field" id="f-name" hidden>Tu nombre<input name="name" autocomplete="given-name"></label>
+        <label class="field">Email<input name="email" type="email" autocomplete="username" required></label>
+        <label class="field" id="f-pass">Contraseña<input name="password" type="password" autocomplete="current-password" minlength="6"></label>
+        <p id="auth-error" class="error" role="alert"></p>
+        <button class="btn primary block" type="submit" id="auth-submit">Ingresar</button>
+      </form>
+      <div class="stack" style="margin-top:18px; text-align:center">
+        <button class="link" id="auth-forgot" type="button">Olvidé mi contraseña</button>
+        <div class="divider">o</div>
+        <button class="btn block" id="auth-toggle" type="button">Crear una cuenta</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- Primera vez: crear o unirse a una despensa -->
+  <section id="screen-onboard" class="screen" hidden>
+    <div class="panel stack">
+      <div>
+        <h1 class="brand">Bienvenido</h1>
+        <p class="brand-sub" style="margin-bottom:8px">Creá una despensa o sumate a la de tu pareja con su código.</p>
+      </div>
+      <form class="card stack" id="create-form">
+        <div><h2>Crear una despensa</h2><p class="hint">Después compartís el código para que se sume la otra persona.</p></div>
+        <label class="field">Nombre<input name="name" value="Nuestra despensa" required></label>
+        <button class="btn primary block" type="submit">Crear</button>
+      </form>
+      <form class="card stack" id="join-form">
+        <div><h2>Unirme con un código</h2><p class="hint">Lo encuentra la otra persona en Ajustes.</p></div>
+        <label class="field">Código<input name="code" class="code" placeholder="ABCD-EFGH" autocapitalize="characters" autocomplete="off" required></label>
+        <button class="btn block" type="submit">Unirme</button>
+      </form>
+      <p id="onboard-error" class="error" role="alert"></p>
+      <button class="link" id="onboard-logout" type="button">Usar otra cuenta</button>
+    </div>
+  </section>
+
+  <!-- App -->
+  <div id="screen-app" hidden>
+    <header class="topbar">
+      <div>
+        <h1 id="view-title">Despensa</h1>
+        <div class="sub" id="view-sub"></div>
+      </div>
+      <div id="top-actions"></div>
+    </header>
+    <div id="offline" class="offline" hidden><i data-icon="cloudOff" data-size="16"></i> Sin conexión. Los cambios se guardan y se sincronizan al volver.</div>
+    <main id="view" class="view"></main>
+
+    <nav class="bottomnav" aria-label="Secciones">
+      <button data-tab="inventory" class="active"><i data-icon="box" data-size="22"></i>Inventario</button>
+      <button data-tab="shopping"><i data-icon="cart" data-size="22"></i>Compras<b id="shop-count" class="badge" hidden></b></button>
+      <button class="add" id="nav-add"><i data-icon="plus" data-size="24"></i>Agregar</button>
+      <button id="nav-scan"><i data-icon="scan" data-size="22"></i>Escanear</button>
+      <button data-tab="settings"><i data-icon="sliders" data-size="22"></i>Ajustes</button>
+    </nav>
+  </div>
+
+  <!-- Alta / edición de producto -->
+  <dialog id="edit-dialog">
+    <form id="edit-form" class="sheet" novalidate>
+      <div class="sheet-head">
+        <h2 id="edit-title">Nuevo producto</h2>
+        <button type="button" class="icon-btn" data-close aria-label="Cerrar"><i data-icon="x"></i></button>
+      </div>
+      <p id="edit-note" class="note" hidden></p>
+
+      <div class="photo-edit">
+        <button type="button" class="photo-box" id="photo-preview" aria-label="Ver foto" hidden><img alt=""></button>
+        <div class="photo-actions">
+          <label class="btn" id="photo-pick"><i data-icon="image" data-size="18"></i><span id="photo-pick-text">Agregar foto</span>
+            <input type="file" id="photo-input" accept="image/*" hidden>
+          </label>
+          <button type="button" class="btn ghost" id="photo-remove" hidden>Quitar</button>
+        </div>
+      </div>
+
+      <label class="field">Producto
+        <div class="inline">
+          <input name="name" required autocomplete="off" placeholder="Ej: Leche entera">
+          <button type="button" class="btn" id="scan-into-form" aria-label="Escanear código"><i data-icon="scan" data-size="18"></i></button>
+        </div>
+      </label>
+      <div id="name-suggest" class="suggest" hidden></div>
+      <label class="field">Marca<input name="brand" autocomplete="off" placeholder="Opcional" list="brand-list"></label>
+      <datalist id="brand-list"></datalist>
+      <div id="brand-suggest" class="suggest" hidden></div>
+
+      <div class="grid2">
+        <label class="field" id="qty-field">Cantidad
+          <div class="stepper">
+            <button type="button" data-step="-1" aria-label="Restar"><i data-icon="minus" data-size="16"></i></button>
+            <input name="quantity" type="number" inputmode="decimal" min="0" step="any">
+            <button type="button" data-step="1" aria-label="Sumar"><i data-icon="plus" data-size="16"></i></button>
+          </div>
+        </label>
+        <label class="field">Unidad<select name="unit"></select></label>
+      </div>
+      <div class="grid2">
+        <label class="field">Ubicación<select name="location"></select></label>
+        <label class="field">Categoría<select name="category"></select></label>
+      </div>
+
+      <div id="expiry-block" class="stack-tight">
+        <label class="field">Vencimiento
+          <input name="expiry" type="date">
+        </label>
+        <div class="quick-dates" id="quick-dates">
+          <button type="button" data-days="7">+1 semana</button>
+          <button type="button" data-days="30">+1 mes</button>
+          <button type="button" data-days="90">+3 meses</button>
+          <button type="button" data-days="180">+6 meses</button>
+          <button type="button" data-days="365">+1 año</button>
+          <button type="button" data-days="">Sin fecha</button>
+        </div>
+        <button type="button" class="link small" id="split-btn">Tengo otra tanda con otra fecha</button>
+      </div>
+
+      <fieldset class="box" id="lots-box" hidden>
+        <legend id="lots-legend">Tandas</legend>
+        <p class="hint">Cada tanda con su cantidad y su vencimiento. Al restar, se usa primero la que vence antes.</p>
+        <div id="lots-rows" class="lots"></div>
+        <button type="button" class="link small" id="lot-add">+ Agregar tanda</button>
+      </fieldset>
+
+      <label class="field" id="price-field">Precio pagado (opcional)
+        <input name="price" type="number" inputmode="decimal" min="0" step="any" placeholder="Total, en pesos">
+      </label>
+      <p class="hint" id="price-hint" hidden></p>
+
+      <fieldset class="box">
+        <legend>Alerta de stock</legend>
+        <label class="switch">Avisar cuando quede poco<input type="checkbox" name="alertOn"></label>
+        <div class="min-row" id="min-row">Avisar si quedan menos de <input name="minStock" aria-label="Stock mínimo" type="number" inputmode="decimal" min="0" step="any"> <span id="min-unit">u</span></div>
+        <div class="min-hint" id="min-hint" hidden></div>
+      </fieldset>
+
+      <div class="grid2">
+        <label class="field">Código de barras<input name="barcode" inputmode="numeric" autocomplete="off" placeholder="Opcional"></label>
+        <label class="field">Notas<input name="notes" autocomplete="off" placeholder="Opcional"></label>
+      </div>
+      <p class="meta" id="edit-meta"></p>
+
+      <div class="sheet-foot">
+        <button type="button" class="btn ghost danger" id="delete-btn" aria-label="Eliminar producto" hidden><i data-icon="trash" data-size="18"></i></button>
+        <button type="button" class="btn" id="to-list-btn" hidden><i data-icon="cart" data-size="18"></i> A compras</button>
+        <button type="submit" class="btn primary">Guardar</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Foto en grande -->
+  <dialog id="photo-dialog" class="photo-dialog">
+    <button type="button" class="icon-btn" data-close aria-label="Cerrar"><i data-icon="x"></i></button>
+    <img id="photo-full" alt="">
+    <p id="photo-caption"></p>
+  </dialog>
+
+  <!-- Registrar una compra -->
+  <dialog id="buy-dialog">
+    <form id="buy-form" class="sheet" novalidate>
+      <div class="sheet-head">
+        <h2 id="buy-title">Compré</h2>
+        <button type="button" class="icon-btn" data-close aria-label="Cerrar"><i data-icon="x"></i></button>
+      </div>
+      <p class="meta" id="buy-sub"></p>
+      <div class="grid2">
+        <label class="field">Cantidad comprada
+          <div class="stepper">
+            <button type="button" data-bstep="-1" aria-label="Restar"><i data-icon="minus" data-size="16"></i></button>
+            <input name="quantity" type="number" inputmode="decimal" min="0" step="any">
+            <button type="button" data-bstep="1" aria-label="Sumar"><i data-icon="plus" data-size="16"></i></button>
+          </div>
+        </label>
+        <label class="field">Precio pagado
+          <input name="price" type="number" inputmode="decimal" min="0" step="any" placeholder="Opcional">
+        </label>
+      </div>
+      <p class="hint" id="buy-hint" hidden></p>
+      <label class="field">Vencimiento de esta tanda
+        <input name="expiry" type="date">
+      </label>
+      <div class="quick-dates" id="buy-dates">
+        <button type="button" data-days="7">+1 semana</button>
+        <button type="button" data-days="30">+1 mes</button>
+        <button type="button" data-days="90">+3 meses</button>
+        <button type="button" data-days="180">+6 meses</button>
+        <button type="button" data-days="365">+1 año</button>
+        <button type="button" data-days="">Sin fecha</button>
+      </div>
+      <div class="sheet-foot">
+        <button type="submit" class="btn primary block">Listo</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Gastos -->
+  <dialog id="spend-dialog">
+    <div class="sheet">
+      <div class="sheet-head">
+        <h2>Gastos</h2>
+        <button type="button" class="icon-btn" data-close aria-label="Cerrar"><i data-icon="x"></i></button>
+      </div>
+      <div class="month-nav">
+        <button type="button" class="icon-btn" id="spend-prev" aria-label="Mes anterior"><i data-icon="chevronLeft"></i></button>
+        <b id="spend-month"></b>
+        <button type="button" class="icon-btn" id="spend-next" aria-label="Mes siguiente"><i data-icon="chevronRight"></i></button>
+      </div>
+      <div id="spend-body"></div>
+    </div>
+  </dialog>
+
+  <!-- Escáner -->
+  <dialog id="scan-dialog" class="scan-dialog">
+    <div class="scan-wrap">
+      <video id="scan-video" playsinline muted></video>
+      <div class="scan-frame"></div>
+      <p id="scan-status" class="scan-status">Apuntá al código de barras</p>
+      <form class="scan-manual" id="scan-manual">
+        <div class="inline">
+          <input name="code" inputmode="numeric" placeholder="O escribí el número del código" autocomplete="off">
+          <button class="btn primary" type="submit">OK</button>
+        </div>
+        <label class="btn block" id="scan-photo-btn"><i data-icon="image" data-size="18"></i>Leer el código desde una foto
+          <input type="file" id="scan-photo" accept="image/*" hidden>
+        </label>
+        <button type="button" class="btn block" id="scan-cancel">Cancelar</button>
+      </form>
+    </div>
+  </dialog>
+
+  <div id="toast" class="toast" role="status" hidden></div>
+</body>
+</html>

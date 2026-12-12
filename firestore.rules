@@ -1,0 +1,54 @@
+rules_version = '2';
+
+// Reglas de seguridad de Despensa.
+// Pegalas en: Consola de Firebase > Firestore Database > Reglas > Publicar.
+//
+// Modelo:
+//   users/{uid}                      -> a qué despensa pertenece cada usuario
+//   households/{código}              -> la despensa compartida (miembros y ajustes)
+//   households/{código}/products/... -> inventario
+//   households/{código}/shopping/... -> ítems agregados a mano a la lista de compras
+//   households/{código}/purchases/...-> compras registradas (cantidad y precio)
+//   households/{código}/thumbs/{clave} y photos/{clave} -> foto de cada producto recordado
+//
+// El ID de la despensa ES el código de invitación: quien lo conoce puede unirse.
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() { return request.auth != null; }
+    function isMember(hid) {
+      return signedIn()
+        && request.auth.uid in get(/databases/$(database)/documents/households/$(hid)).data.members;
+    }
+
+    match /users/{uid} {
+      allow read, write: if signedIn() && request.auth.uid == uid;
+    }
+
+    match /households/{hid} {
+      // Lectura puntual (no listado) para poder unirse con el código.
+      allow get: if signedIn();
+      allow list: if false;
+
+      allow create: if signedIn() && request.resource.data.members == [request.auth.uid];
+
+      allow update: if
+        // un miembro puede cambiar nombre y ajustes
+        (signedIn() && request.auth.uid in resource.data.members)
+        // alguien con el código solo puede agregarse a sí mismo (hasta 6 personas)
+        || (signedIn()
+            && request.resource.data.members == resource.data.members.concat([request.auth.uid])
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['members', 'memberNames'])
+            && resource.data.members.size() < 6);
+
+      allow delete: if false;
+
+      match /products/{id} { allow read, write: if isMember(hid); }
+      match /shopping/{id} { allow read, write: if isMember(hid); }
+      match /purchases/{id} { allow read, write: if isMember(hid); }
+      // Fotos de productos: miniatura (se ve en las listas) y foto grande (se abre al tocarla).
+      match /thumbs/{id} { allow read, write: if isMember(hid) && (request.resource == null || request.resource.data.t.size() < 60000); }
+      match /photos/{id} { allow read, write: if isMember(hid) && (request.resource == null || request.resource.data.d.size() < 700000); }
+    }
+  }
+}
