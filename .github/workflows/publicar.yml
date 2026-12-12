@@ -1,0 +1,42 @@
+# Publica la app en Firebase Hosting (despensa-88af6.web.app) y las reglas de Firestore
+# cada vez que hay cambios en main. También se puede correr a mano desde la pestaña Actions.
+# Necesita el secreto FIREBASE_SERVICE_ACCOUNT (la clave JSON de una cuenta de servicio del proyecto).
+name: Publicar en Firebase
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: publicar
+  cancel-in-progress: false
+
+jobs:
+  publicar:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Armar la carpeta publicar (igual que publicar.ps1)
+        run: |
+          rm -rf publicar
+          mkdir -p publicar/icons
+          cp index.html styles.css app.js config.js icons.js firebase-data.js demo.js sw.js manifest.webmanifest publicar/
+          cp icons/*.png publicar/icons/
+
+      - name: Publicar
+        env:
+          FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+        run: |
+          if [ -z "$FIREBASE_SERVICE_ACCOUNT" ]; then
+            echo "::error::Falta el secreto FIREBASE_SERVICE_ACCOUNT en GitHub (Settings > Secrets and variables > Actions)."
+            exit 1
+          fi
+          printf '%s' "$FIREBASE_SERVICE_ACCOUNT" > "$RUNNER_TEMP/sa.json"
+          export GOOGLE_APPLICATION_CREDENTIALS="$RUNNER_TEMP/sa.json"
+          npx -y firebase-tools@14 deploy --only "hosting,firestore:rules" --project despensa-88af6 --non-interactive
