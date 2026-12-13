@@ -66,6 +66,7 @@ Abrí <http://localhost:8080/?demo>. Los datos de ejemplo quedan solo en ese nav
 6. **Publicarla** (la cámara necesita HTTPS) en Firebase Hosting, gratis y sin carteles de terceros. Con Node.js instalado:
    - Una sola vez: `npx firebase-tools login` (entrás con tu cuenta de Google).
    - Cada vez que cambie algo: `powershell -ExecutionPolicy Bypass -File publicar.ps1`. Queda en `https://<proyecto>.web.app`.
+   - **Publicación automática:** cada cambio que entra a `main` en GitHub se publica solo (`.github/workflows/publicar.yml`). GitHub entra a Google sin claves guardadas (Workload Identity Federation), con la cuenta de servicio `github-publicar`, que solo este repo puede usar.
 7. **Dominios autorizados**: los de Firebase (`<proyecto>.web.app` y `.firebaseapp.com`) ya vienen autorizados. Si usás otro dominio, agregalo en *Authentication → Configuración → Dominios autorizados*.
 8. **Empezar a usarla**:
    - Vos: abrí el link, creá tu cuenta y tocá **Crear una despensa**.
