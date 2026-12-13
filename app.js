@@ -775,11 +775,18 @@ function renderCatalog() {
 
   // Productos con "abierto" escrito en la marca (de antes de que existiera "Lo abrí").
   const withOpen = all.filter((c) => OPEN_RE.test(c.brand || ''));
+  const withBulk = all.filter((c) => BULK_RE.test(c.brand || ''));
   $('#cat-fix').replaceChildren(...(withOpen.length && !brandsView ? [h('div', { class: 'fix-box' },
     h('div', {},
       h('b', {}, `${withOpen.length} producto${withOpen.length > 1 ? 's tienen' : ' tiene'} “abierto” en la marca`),
       h('small', {}, 'Ahora eso se marca en la despensa con “Lo abrí”. Se limpia la marca y queda marcado como abierto.')),
-    h('button', { class: 'btn', onclick: () => fixOpenBrands(withOpen) }, 'Arreglar'))] : []));
+    h('button', { class: 'btn', onclick: () => fixOpenBrands(withOpen) }, 'Arreglar'))] : []),
+  // Productos con "a granel" escrito en la marca (de antes de que existiera el envase Granel).
+  ...(withBulk.length && !brandsView ? [h('div', { class: 'fix-box' },
+    h('div', {},
+      h('b', {}, `${withBulk.length} producto${withBulk.length > 1 ? 's tienen' : ' tiene'} “a granel” en la marca`),
+      h('small', {}, 'Ahora eso va en Envase: Granel. Se limpia la marca y se cuenta por peso o volumen.')),
+    h('button', { class: 'btn', onclick: () => fixBulkBrands(withBulk) }, 'Arreglar'))] : []));
 
   const list = $('#cat-list');
   if (!all.length) {
@@ -848,11 +855,13 @@ function renderCatalog() {
 
 const NO_BRAND = '\u0000';
 const OPEN_RE = /\babiert[oa]s?\b/i;
+const BULK_RE = /(^|[^\p{L}])(a\s*)?granel(?![\p{L}])/iu;
 
 /** Lo que le falta (o le sobra) a la ficha de un producto. */
 function issuesOf(c) {
   const out = [];
   if (OPEN_RE.test(c.brand || '')) out.push('“Abierto” en la marca');
+  if (BULK_RE.test(c.brand || '')) out.push('“A granel” en la marca');
   if (!c.brand && !isBulkPack(c.pack)) out.push('Sin marca');
   if (!c.category || c.category === 'Otros' || !S().categories.includes(c.category)) out.push('Sin categoría');
   return out;
@@ -936,9 +945,9 @@ function renameBrand(b) {
   if (ok) toast(brand ? `Marca cambiada a ${brand}` : 'Marca quitada');
 }
 
-/** "ABIERTO // gallo" → "Gallo". */
-function cleanOpenBrand(brand) {
-  const b = (brand || '').replace(OPEN_RE, ' ').replace(/^[\s/\\·|:,;.\-–—()]+|[\s/\\·|:,;.\-–—()]+$/g, '').replace(/\s+/g, ' ').trim();
+/** "ABIERTO // gallo" → "Gallo". re: lo que se saca (por defecto, "abierto"). */
+function cleanOpenBrand(brand, re = OPEN_RE) {
+  const b = (brand || '').replace(re, ' ').replace(/^[\s/\\·|:,;.\-–—()]+|[\s/\\·|:,;.\-–—()]+$/g, '').replace(/\s+/g, ' ').trim();
   return b && b === b.toLowerCase() ? b.replace(/(^|\s)\p{L}/gu, (x) => x.toUpperCase()) : b;
 }
 
@@ -947,6 +956,24 @@ function fixOpenBrands(items) {
   if (!confirm(`¿Arreglar ${items.length} producto${items.length > 1 ? 's' : ''}?\n\n${lines.slice(0, 10).join('\n')}${lines.length > 10 ? '\n…' : ''}\n\nLo que esté en la despensa queda marcado como abierto. Si ya existía el mismo producto con esa marca, se unen.`)) return;
   const ok = items.filter((c) => rekeyProduct(c.key, { name: c.name, brand: cleanOpenBrand(c.brand) }, { markOpen: true })).length;
   toast(`Listo: ${ok} producto${ok === 1 ? '' : 's'} arreglado${ok === 1 ? '' : 's'}`);
+}
+
+/** "A granel" en la marca → envase Granel, sin marca (o con lo que quede) y contado en kg, g, l o ml. */
+function fixBulkBrands(items) {
+  const plan = items.map((c) => {
+    const brand = cleanOpenBrand(c.brand, BULK_RE);
+    const unit = BULK_UNITS.includes(c.unit) ? c.unit : 'kg';
+    const inv = stockOf(c.key);
+    const recount = unit !== c.unit && inv && !isOut(inv);
+    return { c, brand, unit, recount, line: `• ${c.name}: “${c.brand}” → ${brand ? `“${brand}”` : 'sin marca'}${unit !== c.unit ? ` (de ${c.unit || 'u'} a ${unit})` : ''}` };
+  });
+  const recount = plan.filter((x) => x.recount);
+  const lines = plan.map((x) => x.line);
+  if (!confirm(`¿Pasar ${items.length} producto${items.length > 1 ? 's' : ''} a envase Granel?\n\n${lines.slice(0, 12).join('\n')}${lines.length > 12 ? '\n…' : ''}\n\n`
+    + (recount.length ? `Ojo: ${recount.map((x) => x.c.name).join(', ')} se contaba${recount.length > 1 ? 'n' : ''} en unidades; la cantidad queda igual pero en kg, revisala.\n\n` : '')
+    + 'Si ya existía el mismo producto con esa marca, se unen.')) return;
+  const ok = plan.filter(({ c, brand, unit }) => rekeyProduct(c.key, { name: c.name, brand, pack: 'Granel', size: '', unit })).length;
+  toast(`Listo: ${ok} producto${ok === 1 ? '' : 's'} a granel`);
 }
 
 /**
