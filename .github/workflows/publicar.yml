@@ -1,5 +1,6 @@
 # Publica la app en Firebase cada vez que hay cambios en main (lo mismo que publicar.ps1).
-# Necesita el secreto FIREBASE_SERVICE_ACCOUNT (la clave JSON de una cuenta de servicio de Firebase).
+# GitHub se identifica ante Google sin claves guardadas (Workload Identity Federation):
+# solo este repo puede usar la cuenta de servicio github-publicar.
 name: Publicar en Firebase
 
 on:
@@ -14,6 +15,9 @@ concurrency:
 jobs:
   publicar:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
     steps:
       - uses: actions/checkout@v4
 
@@ -28,13 +32,11 @@ jobs:
           cp index.html styles.css app.js config.js icons.js firebase-data.js demo.js sw.js manifest.webmanifest publicar/
           cp icons/*.png publicar/icons/
 
-      - name: Clave de Firebase
-        env:
-          CLAVE: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
-        run: |
-          if [ -z "$CLAVE" ]; then echo "::error::Falta el secreto FIREBASE_SERVICE_ACCOUNT"; exit 1; fi
-          printf '%s' "$CLAVE" > "$RUNNER_TEMP/clave.json"
-          echo "GOOGLE_APPLICATION_CREDENTIALS=$RUNNER_TEMP/clave.json" >> "$GITHUB_ENV"
+      - name: Entrar a Google
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: projects/216578609982/locations/global/workloadIdentityPools/github/providers/github
+          service_account: github-publicar@despensa-88af6.iam.gserviceaccount.com
 
       - name: Publicar
         run: npx -y firebase-tools@latest deploy --only "hosting,firestore:rules" --project despensa-88af6 --non-interactive
