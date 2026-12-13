@@ -377,3 +377,24 @@ fieldset.box legend { font-size: 12.5px; color: var(--muted); padding: 0 6px; }
 .fix-box b { font-size: 14px; }
 .fix-box small { font-size: 12.5px; color: var(--text); opacity: .75; }
 .fix-box .btn { flex: none; }
+
+/* Ventanas propias (confirmar / escribir) */
+dialog.ask .sheet { gap: 12px; }
+.ask-text { margin: 0; color: var(--muted); font-size: 14.5px; line-height: 1.45; }
+.ask-list { margin: 0; padding: 10px 12px 10px 28px; background: var(--surface-2); border: 1px solid var(--line); border-radius: 8px; font-size: 13.5px; display: grid; gap: 4px; max-height: 40vh; overflow: auto; }
+.ask-list .muted { list-style: none; margin-left: -16px; }
+.btn.primary.danger-fill { background: var(--danger); border-color: var(--danger); color: #fff; }
+
+/* Despensa: agotados */
+.out-actions { display: flex; align-items: center; gap: 6px; flex: none; }
+.out-actions .qty-plus { border: 1px solid var(--line); border-radius: 8px; width: 34px; height: 34px; }
+.in-list { display: inline-flex; align-items: center; gap: 4px; font-size: 13px; color: var(--accent); font-weight: 600; padding: 0 4px; }
+.row.family .stock { font-size: 13px; color: var(--muted); flex: none; text-align: right; }
+.row.family .stock b { display: block; color: var(--text); font-size: 14px; }
+
+/* Ajustes: nombres de categorías/ubicaciones tocables y sección Avanzado plegada */
+.pill .pill-name { color: var(--text); font: inherit; padding: 0 2px; cursor: pointer; }
+details.advanced > summary { cursor: pointer; list-style: none; justify-content: flex-start; gap: 6px; }
+details.advanced > summary::-webkit-details-marker { display: none; }
+details.advanced > summary::after { content: '▸'; font-size: 12px; }
+details.advanced[open] > summary::after { content: '▾'; }
