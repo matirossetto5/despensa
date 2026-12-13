@@ -2,7 +2,7 @@
 // Se abre con ?demo (ej: http://localhost:8080/?demo). Sirve para probar la app sin configurar nada.
 import { DEFAULT_SETTINGS } from './config.js';
 
-const KEY = 'despensa-demo-v4';
+const KEY = 'despensa-demo-v5';
 const iso = (d) => { const t = new Date(); t.setDate(t.getDate() + d); return t.toISOString().slice(0, 10); };
 const ago = (h) => Date.now() - h * 3600e3;
 
@@ -28,6 +28,9 @@ function seed() {
   // Tandas: dos cajas de leche con fechas distintas.
   products.p0.quantity = 3;
   products.p0.lots = [{ q: 1, e: iso(3) }, { q: 2, e: iso(25) }];
+  // Abiertos: una de las leches está en la heladera; el aceite, abierto donde estaba.
+  products.p0.open = { at: iso(-2), loc: 'Heladera', from: null };
+  products.p2.open = { at: iso(-20), loc: null, from: null };
   // Consumo: la yerba se usa ~1 kg cada 10 días; el papel higiénico, 1 rollo cada 2 días.
   const day = 24;
   products.p1.useLog = [[ago(40 * day), 0.5], [ago(30 * day), 0.5], [ago(20 * day), 0.5], [ago(10 * day), 0.5], [ago(5 * day), 0.5]];

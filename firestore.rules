@@ -47,8 +47,15 @@ service cloud.firestore {
       match /shopping/{id} { allow read, write: if isMember(hid); }
       match /purchases/{id} { allow read, write: if isMember(hid); }
       // Fotos de productos: miniatura (se ve en las listas) y foto grande (se abre al tocarla).
-      match /thumbs/{id} { allow read, write: if isMember(hid) && (request.resource == null || request.resource.data.t.size() < 60000); }
-      match /photos/{id} { allow read, write: if isMember(hid) && (request.resource == null || request.resource.data.d.size() < 700000); }
+      // Ojo: request.resource solo existe al escribir; por eso lectura y escritura van separadas.
+      match /thumbs/{id} {
+        allow read, delete: if isMember(hid);
+        allow create, update: if isMember(hid) && request.resource.data.t is string && request.resource.data.t.size() < 60000;
+      }
+      match /photos/{id} {
+        allow read, delete: if isMember(hid);
+        allow create, update: if isMember(hid) && request.resource.data.d is string && request.resource.data.d.size() < 700000;
+      }
     }
   }
 }

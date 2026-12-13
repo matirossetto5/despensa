@@ -214,6 +214,9 @@ a.btn { text-decoration: none; color: var(--text); }
 .tag.warn { background: var(--warn-soft); color: var(--warn); }
 .tag.danger { background: var(--danger-soft); color: var(--danger); }
 .tag.neutral { background: var(--surface-2); color: var(--muted); border: 1px solid var(--line); }
+.tag.open { background: var(--accent-soft); color: var(--accent); }
+.open-box { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface-2); }
+.open-box #open-text { flex: 1 1 auto; font-size: 14px; color: var(--muted); }
 
 .qty { display: flex; align-items: center; gap: 2px; flex: none; }
 .qty button {
