@@ -785,7 +785,7 @@ function productRow(p, { variant = false } = {}) {
   ].filter(Boolean).join(' · ');
   const label = [p.name, variant ? p.brand : null].filter(Boolean).join(' ');
   return h('div', { class: `row${isOut(p) ? ' out' : ''}${variant ? ' variant' : ''}` },
-    variant ? null : thumbEl(p, { onEmpty: () => openEditor(p) }),
+    thumbEl(p, { slot: variant, onEmpty: () => (variant && entryOf(p) ? openProductEditor(entryOf(p)) : openEditor(p)) }),
     h('button', { class: 'row-main', 'aria-label': `Editar ${label}`, onclick: () => openEditor(p) },
       h('div', { class: 'row-title' }, variant ? p.brand || 'Sin marca' : p.name),
       sub ? h('div', { class: 'row-sub' }, sub) : null,
@@ -821,7 +821,7 @@ function inventoryRows(items) {
     const summary = stockSummaryOf(f);
     return [
       h('div', { class: `row family${done(f) ? ' out' : ''}` },
-        thumbEl(f[0], { onEmpty: () => openEditor(f[0]) }),
+        artEl(f[0].name, f[0].category),
         h('div', { class: 'row-main' },
           h('div', { class: 'row-title' }, f[0].name),
           h('div', { class: 'row-sub' }, brands > 1 ? `${brands} marcas` : `${f.length} presentaciones`)),
@@ -1009,10 +1009,9 @@ function familyRows(f) {
   const add = () => openProductEditor(null, {
     name: head.name, category: familyCategory(all), unit: head.unit, location: head.location,
   }, `Otra marca o presentación de ${head.name}.`);
-  // Arriba, el producto con el total; la foto, de la marca que está en la despensa (si hay).
-  const face = f.find((c) => { const inv = stockOf(c.key); return inv && !isOut(inv); }) || head;
+  // Arriba, el producto con su imagen general; abajo, cada marca con la foto de su envase.
   const top = h('div', { class: 'row family' },
-    thumbEl(face, { onEmpty: () => openProductEditor(face) }),
+    artEl(head.name, familyCategory(all)),
     h('div', { class: 'row-main' },
       h('div', { class: 'row-title' }, head.name),
       h('div', { class: 'row-sub' }, sub)),
@@ -1022,6 +1021,7 @@ function familyRows(f) {
     const issues = state.cfilter === 'todo' ? issuesOf(c) : [];
     const repeat = i > 0 && norm(f[i - 1].brand) === norm(c.brand);
     return h('div', { class: `row variant${repeat ? ' same-brand' : ''}` },
+      thumbEl(c, { slot: true, onEmpty: () => openProductEditor(c) }),
       h('button', { class: 'row-main', 'aria-label': `Editar ${[c.name, c.brand, packLabel(c)].filter(Boolean).join(' ')}`, onclick: () => openProductEditor(c) },
         h('div', { class: 'row-title' }, c.brand || (isBulkPack(c.pack) ? 'A granel' : 'Sin marca')),
         packLabel(c) && !(isBulkPack(c.pack) && !c.brand) ? h('div', { class: 'row-sub' }, packLabel(c)) : null,
@@ -1353,25 +1353,33 @@ function catalogByName() {
    thumbs/{clave} = { t: miniatura }  (pocos KB, se ven en las listas)
    photos/{clave} = { d: foto grande } (se baja recién al abrirla)
    ========================================================================= */
-/** Miniatura del producto; si esa marca no tiene, la de otra marca del mismo producto. */
+/**
+ * Foto de una marca en un envase (la de esa ficha). No se toma la de otra marca:
+ * cada marca y envase tiene la suya; el producto tiene su imagen general (artEl).
+ */
 function thumbOf(name, brand, key) {
   if (!name) return null;
-  const exact = (key && state.thumbs.get(key)) || state.thumbs.get(catKey(name, brand));
-  if (exact) return exact;
-  const prefix = catKey(name, '');
-  for (const [k, t] of state.thumbs) if (k.startsWith(prefix)) return t;
-  return null;
+  return (key && state.thumbs.get(key)) || state.thumbs.get(catKey(name, brand)) || null;
 }
 
-/** Cuadradito con la foto (o un ícono si no tiene). Tocarlo abre la foto grande. */
-function thumbEl(p, { small = false, onEmpty } = {}) {
+/**
+ * Cuadradito con la foto de esa marca y envase. Tocarlo abre la foto grande.
+ * Sin foto: la imagen general del producto; o, con slot, un lugar para sacarle foto.
+ */
+function thumbEl(p, { small = false, onEmpty, slot = false } = {}) {
   const t = thumbOf(p.name, p.brand, p.key || keyOf(p));
   if (small) return t ? h('span', { class: 'thumb sm' }, h('img', { src: t, alt: '' })) : null;
-  return h('button', {
-    class: t ? 'thumb' : `thumb noimg tone-${toneOf(p)}`, type: 'button',
-    'aria-label': t ? `Ver foto de ${p.name}` : `Agregar foto a ${p.name}`,
-    onclick: () => (t ? openPhoto(p) : onEmpty?.()),
-  }, t ? h('img', { src: t, alt: '', loading: 'lazy' }) : h('span', { class: 'initial', 'aria-hidden': 'true' }, initialOf(p.name)));
+  const label = [p.name, p.brand].filter(Boolean).join(' ');
+  if (t) {
+    return h('button', { class: `thumb${slot ? ' pack' : ''}`, type: 'button', 'aria-label': `Ver foto de ${label}`, onclick: () => openPhoto(p) },
+      h('img', { src: t, alt: '', loading: 'lazy' }));
+  }
+  if (slot) {
+    return h('button', { class: 'thumb pack no-photo', type: 'button', 'aria-label': `Agregar foto de ${label}`, title: 'Foto del envase', onclick: () => onEmpty?.() },
+      icon('image', 16));
+  }
+  return h('button', { class: `thumb noimg art tone-${toneOf(p)}`, type: 'button', 'aria-label': `Agregar foto de ${label}`, onclick: () => onEmpty?.() },
+    artFace(p.name, p.category || entryOf(p)?.category));
 }
 
 /** Sin foto: la inicial del producto, con un color suave según la categoría. */
@@ -1380,6 +1388,82 @@ function toneOf(p) {
   const cat = p.category || entryOf(p)?.category || '';
   const i = S().categories.indexOf(cat);
   return i < 0 ? 0 : (i % 6) + 1;
+}
+
+/* =========================================================================
+   Imagen general del producto (no de una marca): un dibujo según el nombre
+   (café → un grano de café, leche → 🥛…) o, si no se reconoce, según la categoría.
+   Se puede elegir otra tocándola: se guarda en household.art.{clave del nombre}.
+   ========================================================================= */
+const BEAN = 'bean'; // grano de café (dibujo propio: no hay emoji)
+const ART_WORDS = [
+  ['pasta dental|cepillo', '🪥'], ['papel higienico|servilleta|rollo de cocina', '🧻'], ['dulce de leche|mermelada|miel', '🍯'],
+  ['agua tonica|gaseosa|coca|soda|tonica|sprite|fanta', '🥤'], ['cafe', BEAN], ['yerba|mate(?![a-zñ])', '🧉'], ['te(?![a-zñ])', '🍵'],
+  ['leche|yogur', '🥛'], ['queso', '🧀'], ['manteca', '🧈'], ['crema', '🥛'], ['huevo', '🥚'],
+  ['harina|trigo|salvado', '🌾'], ['arroz', '🍚'], ['fideo|spaghetti|tallarin|pasta|ravioles|ñoqui', '🍝'],
+  ['pan(?:es)?(?![a-zñ])|tostada|pan rallado', '🍞'], ['galletit|galleta|biscochit|bizcochit', '🍪'], ['chocolate|cacao|bombon', '🍫'],
+  ['almendra|nuez|nueces|mani|castaña|pistacho', '🥜'], ['azucar|edulcorante|caramelo', '🍬'], ['sal(?:es)?(?![a-zñ])', '🧂'],
+  ['aceite|aceituna', '🫒'], ['vinagre|aceto', '🍶'], ['arveja', '🫛'], ['lenteja|garbanzo|poroto|soja', '🫘'],
+  ['atun|caballa|sardina|pescado|merluza|salmon', '🐟'], ['pollo|pechuga|nugget', '🍗'],
+  ['jamon|salame|fiambre|panceta|bondiola', '🥓'], ['carne|bife|milanesa|asado|picada|hamburguesa', '🥩'],
+  ['salsa|pure de tomate|tomate triturado|lata', '🥫'], ['tomate', '🍅'], ['papa|batata', '🥔'], ['cebolla', '🧅'], ['ajos?(?![a-zñ])', '🧄'],
+  ['zanahoria', '🥕'], ['choclo|maiz|polenta', '🌽'], ['lechuga|espinaca|acelga|verdura', '🥬'], ['palta', '🥑'],
+  ['manzana', '🍎'], ['banana', '🍌'], ['limon', '🍋'], ['naranja|mandarina', '🍊'], ['frutilla', '🍓'], ['uvas?(?![a-zñ])|pasas?(?![a-zñ])', '🍇'],
+  ['avena|cereal|granola|copos', '🥣'], ['sopa|caldo', '🍲'], ['pizza|prepizza', '🍕'], ['helado', '🍨'],
+  ['mayonesa|ketchup|mostaza|aderezo', '🫙'], ['pimienta|oregano|condimento|especia|pimenton|comino', '🌿'],
+  ['cerveza', '🍺'], ['vino', '🍷'], ['jugo', '🧃'], ['agua', '💧'], ['hielo', '🧊'],
+  ['jabon', '🧼'], ['esponja|virulana', '🧽'], ['detergente|lavandina|limpiador|suavizante|shampoo|acondicionador|desodorante|cif|lysoform', '🧴'],
+].map(([w, a]) => [new RegExp(`(^|[^a-zñ])(${w})`), a]);
+const ART_CATEGORY = {
+  'Almacén': '🫙', 'Lácteos': '🥛', 'Carnes': '🥩', 'Frutas y verduras': '🥬', 'Congelados': '🧊', 'Conservas': '🥫',
+  'Bebidas': '🥤', 'Snacks y dulces': '🍪', 'Limpieza': '🧴', 'Higiene': '🧼',
+};
+const ART_CHOICES = [BEAN, ...new Set([...ART_WORDS.map(([, a]) => a), ...Object.values(ART_CATEGORY)].filter((a) => a !== BEAN)), '🛒'];
+const artKey = (name) => catKey(name, '').replace(/__$/, '');
+
+/** La imagen general del producto: la elegida, la del nombre o la de la categoría (o null). */
+function artOf(name, category) {
+  const own = state.household?.art?.[artKey(name)];
+  if (own) return own;
+  const n = norm(name);
+  for (const [re, a] of ART_WORDS) if (re.test(n)) return a;
+  return ART_CATEGORY[category] || null;
+}
+
+const BEAN_SVG = '<svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true"><g transform="rotate(-35 12 12)"><ellipse cx="12" cy="12" rx="6.6" ry="9.2" fill="#6b4226"/><path d="M12 3.2c-2.6 3-2.6 5.8 0 8.8s2.6 5.8 0 8.8" fill="none" stroke="#2e1a0e" stroke-width="1.6" stroke-linecap="round"/><ellipse cx="9.6" cy="8.6" rx="1.2" ry="2.6" fill="#8d5b37" opacity=".7"/></g></svg>';
+/** El dibujo (o la inicial, si no hay). */
+function artFace(name, category, art = artOf(name, category)) {
+  if (art === BEAN) { const s = h('span', { class: 'art-svg', 'aria-hidden': 'true' }); s.innerHTML = BEAN_SVG; return s; }
+  return art ? h('span', { class: 'art-emoji', 'aria-hidden': 'true' }, art) : h('span', { class: 'initial', 'aria-hidden': 'true' }, initialOf(name));
+}
+
+/** Imagen general de un producto (arriba del grupo). Tocarla deja elegir otra. */
+function artEl(name, category) {
+  return h('button', { class: `thumb noimg art tone-${toneOf({ category })}`, type: 'button', 'aria-label': `Cambiar la imagen de ${name}`, title: 'Imagen del producto', onclick: () => pickArt(name, category) },
+    artFace(name, category));
+}
+
+function pickArt(name, category) {
+  const own = state.household?.art?.[artKey(name)];
+  const auto = (() => { const n = norm(name); for (const [re, a] of ART_WORDS) if (re.test(n)) return a; return ART_CATEGORY[category] || null; })();
+  const dlg = h('dialog', { class: 'ask' });
+  const done = (v) => {
+    if (dlg.open) dlg.close(); dlg.remove();
+    if (v === undefined) return;
+    be.patchHousehold(state.hid, { [`art.${artKey(name)}`]: v ? v : { __del: true } });
+  };
+  const cell = (a, sel) => h('button', { type: 'button', class: `art-cell${sel ? ' active' : ''}`, 'aria-label': a === BEAN ? 'Grano de café' : a, onclick: () => done(a === auto ? null : a) }, artFace(name, category, a));
+  dlg.append(h('div', { class: 'sheet' },
+    h('div', { class: 'sheet-head' }, h('h2', {}, `Imagen de ${name}`)),
+    h('p', { class: 'ask-text' }, 'Es la imagen general del producto. La foto de cada marca y envase se carga en su ficha.'),
+    h('div', { class: 'art-grid' }, ...ART_CHOICES.map((a) => cell(a, (own || auto) === a))),
+    h('div', { class: 'sheet-foot' },
+      own ? h('button', { type: 'button', class: 'btn ghost', onclick: () => done(null) }, 'Automática') : null,
+      h('button', { type: 'button', class: 'btn primary', onclick: () => done(undefined) }, 'Listo'))));
+  dlg.addEventListener('cancel', (e) => { e.preventDefault(); done(undefined); });
+  dlg.addEventListener('click', (e) => { if (e.target === dlg) done(undefined); });
+  document.body.append(dlg);
+  dlg.showModal();
 }
 
 /** Achica la imagen en el celular antes de guardarla. square: recorta al centro. */
@@ -1439,8 +1523,7 @@ async function openPhoto(p, draft) {
   } else {
     const own = p.key || keyOf(p);
     img.src = thumbOf(p.name, p.brand, own) || '';
-    const key = state.thumbs.has(own) ? own
-      : [...state.thumbs.keys()].find((k) => k.startsWith(catKey(p.name, '')));
+    const key = state.thumbs.has(own) ? own : state.thumbs.has(catKey(p.name, p.brand)) ? catKey(p.name, p.brand) : null;
     if (key) be.get(state.hid, 'photos', key).then((full) => { if (full?.d) img.src = full.d; }).catch(() => {});
   }
   $('#photo-dialog').showModal();
@@ -2148,7 +2231,7 @@ function renderPicker() {
     const t = thumbOf(c.name, c.brand);
     return h('button', { type: 'button', class: 'row', onclick: () => pickProduct(c) },
       t ? h('span', { class: 'thumb' }, h('img', { src: t, alt: '' }))
-        : h('span', { class: `thumb noimg tone-${toneOf(c)}` }, h('span', { class: 'initial' }, initialOf(c.name))),
+        : h('span', { class: `thumb noimg art tone-${toneOf(c)}` }, artFace(c.name, c.category)),
       h('div', { class: 'row-main' },
         h('div', { class: 'row-title' }, c.name),
         h('div', { class: 'row-sub' }, [c.brand, packLabel(c)].filter(Boolean).join(' · ') || c.category || '')),
@@ -2325,7 +2408,7 @@ function renderPhotoEdit() {
   const prev = $('#photo-preview');
   prev.hidden = !src;
   if (src) prev.querySelector('img').src = src;
-  $('#photo-pick-text').textContent = src ? 'Cambiar foto' : 'Agregar foto';
+  $('#photo-pick-text').textContent = src ? 'Cambiar foto del envase' : 'Foto del envase';
   $('#photo-remove').hidden = !(draft || (draft === undefined && state.thumbs.has(state.prodKey || catKey(name, brand))));
 }
 
