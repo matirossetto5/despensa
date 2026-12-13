@@ -5,7 +5,11 @@ Inventario compartido de la despensa para usar en pareja. Es una web app instala
 ## Qué hace
 
 **Dos secciones: Productos y Despensa**
-- **Productos**: la ficha de cada producto, que se carga una sola vez: nombre, **marca**, **foto**, **envase y contenido** (ej: Caja de 1 l), categoría, en qué se cuenta (u, kg, l…), dónde se guarda y notas. Un mismo producto puede tener varias marcas, cada una con su ficha. Filtros: todos, en la despensa, sin stock.
+- **Productos**: la ficha de cada producto, que se carga una sola vez: nombre, **marca**, **foto**, **envase y contenido** (ej: Caja de 1 l), categoría, en qué se cuenta (u, kg, l…), dónde se guarda y notas.
+  - Buscador por nombre, marca, envase o notas. Orden por categoría, de la A a la Z, más comprados o recientes. Filtros: todos, en la despensa, sin stock y **Para ordenar** (sin marca, sin categoría o con "abierto" escrito en la marca).
+  - Un mismo producto puede tener varias marcas: aparecen juntas, la habitual primero. Desde la ficha, **+ Cargar otra marca** copia los datos y solo falta escribir la marca.
+  - Vista **Marcas**: cada marca con sus productos. Tocarla filtra los productos; con el lápiz se le cambia el nombre en todos (si queda igual a otro producto, se unen).
+  - Si alguna marca tiene "ABIERTO" escrito (de antes de que existiera **Lo abrí**), aparece un aviso con **Arreglar**: limpia la marca, marca como abierto lo que está en la despensa y une los duplicados.
 - **Despensa**: lo que hay en casa. Al tocar **Agregar** se elige un producto de la lista (o se crea uno nuevo) y se carga cantidad, ubicación, vencimiento y precio. Desde ahí, **Editar producto** abre la ficha.
 - Si cambiás el nombre, la marca o la foto en Productos, se actualiza también lo que está en la despensa y el historial de precios.
 
