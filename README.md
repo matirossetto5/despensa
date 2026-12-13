@@ -9,7 +9,9 @@ Inventario compartido de la despensa para usar en pareja. Es una web app instala
   - Buscador por nombre, marca, envase o notas. Orden por categoría, de la A a la Z, más comprados o recientes. Filtros: todos, en la despensa, sin stock y **Para ordenar** (sin marca, sin categoría o con "abierto" escrito en la marca).
   - Un mismo producto puede tener varias marcas: aparecen juntas, la habitual primero. Desde la ficha, **+ Cargar otra marca** copia los datos y solo falta escribir la marca.
   - Vista **Marcas**: cada marca con sus productos. Tocarla filtra los productos; con el lápiz se le cambia el nombre en todos (si queda igual a otro producto, se unen).
+  - Si alguna marca tiene "a granel" escrito, aparece un aviso con **Arreglar**: limpia la marca, pone Envase: Granel y lo pasa a kg si se contaba en unidades (avisa para revisar la cantidad).
   - Si alguna marca tiene "ABIERTO" escrito (de antes de que existiera **Lo abrí**), aparece un aviso con **Arreglar**: limpia la marca, marca como abierto lo que está en la despensa y une los duplicados.
+  - **A granel**: en Envase se elige **Granel**. Se cuenta por peso o volumen (kg, g, l, ml), no se pide el contenido, no se marca como abierto y no figura como "sin marca". En la despensa aparece "a granel".
 - **Despensa**: lo que hay en casa. Al tocar **Agregar** se elige un producto de la lista (o se crea uno nuevo) y se carga cantidad, ubicación, vencimiento y precio. Desde ahí, **Editar producto** abre la ficha.
 - Si cambiás el nombre, la marca o la foto en Productos, se actualiza también lo que está en la despensa y el historial de precios.
 
@@ -31,6 +33,7 @@ Inventario compartido de la despensa para usar en pareja. Es una web app instala
 - Si hay varias unidades, solo la abierta cambia de lugar ("abierto en Heladera"); si es un solo envase o se mide en kg/l, se mueve el producto entero y vuelve a su lugar cuando se termina.
 - En la lista aparece "Abierto hace 3 d" y hay un filtro **Abiertos**. El vencimiento no cambia.
 - Al restar una unidad (o al terminarse) deja de figurar como abierto.
+- Los productos a granel no se marcan como abiertos.
 
 **Alertas de stock**
 - Cada producto tiene su propia alerta: un interruptor y "Avisar si quedan menos de N".

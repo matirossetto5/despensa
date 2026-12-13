@@ -100,7 +100,7 @@ const isSoon = (p) => { const d = daysUntil(p.expiry); return d != null && d >= 
 /* Productos abiertos: p.open = { at: 'AAAA-MM-DD', loc, from } o null.
    loc: dónde quedó la unidad abierta si es distinto de p.location (varias unidades, abrieron una).
    from: dónde estaba el producto antes de moverlo entero al abrirlo (vuelve ahí cuando se termina). */
-const isOpen = (p) => !!p.open?.at && !isOut(p);
+const isOpen = (p) => !!p.open?.at && !isOut(p) && !isBulk(p);
 const countable = (unit) => unit === 'u' || unit === 'pack';
 function openedAgo(p) {
   const d = -daysUntil(p.open.at);
@@ -476,6 +476,7 @@ function bindStatic() {
   pf.addEventListener('submit', submitProduct);
   pf.elements.name.addEventListener('input', syncProductForm);
   pf.elements.brand.addEventListener('input', syncProductForm);
+  pf.elements.pack.addEventListener('input', syncBulkFields);
   $('#product-delete').addEventListener('click', deleteProduct);
   $('#product-stock').addEventListener('click', productToStock);
   $('#product-variant').addEventListener('click', productVariant);
@@ -730,7 +731,7 @@ function productRow(p) {
   const where = state.sort === 'location' ? p.category : p.location;
   const dl = daysLeft(p);
   const sub = [
-    [p.brand, entryOf(p)?.size].filter(Boolean).join(' '), where,
+    [p.brand, isBulk(p) ? 'a granel' : entryOf(p)?.size].filter(Boolean).join(' '), where,
     isOpen(p) && p.open.loc ? `abierto en ${p.open.loc}` : null,
     p.expiry && d > warnDays ? `vence ${fmtDate(p.expiry)}` : null,
     dated.length > 1 ? `${lots.length} tandas` : null,
@@ -774,11 +775,18 @@ function renderCatalog() {
 
   // Productos con "abierto" escrito en la marca (de antes de que existiera "Lo abrí").
   const withOpen = all.filter((c) => OPEN_RE.test(c.brand || ''));
+  const withBulk = all.filter((c) => BULK_RE.test(c.brand || ''));
   $('#cat-fix').replaceChildren(...(withOpen.length && !brandsView ? [h('div', { class: 'fix-box' },
     h('div', {},
       h('b', {}, `${withOpen.length} producto${withOpen.length > 1 ? 's tienen' : ' tiene'} “abierto” en la marca`),
       h('small', {}, 'Ahora eso se marca en la despensa con “Lo abrí”. Se limpia la marca y queda marcado como abierto.')),
-    h('button', { class: 'btn', onclick: () => fixOpenBrands(withOpen) }, 'Arreglar'))] : []));
+    h('button', { class: 'btn', onclick: () => fixOpenBrands(withOpen) }, 'Arreglar'))] : []),
+  // Productos con "a granel" escrito en la marca (de antes de que existiera el envase Granel).
+  ...(withBulk.length && !brandsView ? [h('div', { class: 'fix-box' },
+    h('div', {},
+      h('b', {}, `${withBulk.length} producto${withBulk.length > 1 ? 's tienen' : ' tiene'} “a granel” en la marca`),
+      h('small', {}, 'Ahora eso va en Envase: Granel. Se limpia la marca y se cuenta por peso o volumen.')),
+    h('button', { class: 'btn', onclick: () => fixBulkBrands(withBulk) }, 'Arreglar'))] : []));
 
   const list = $('#cat-list');
   if (!all.length) {
@@ -847,12 +855,14 @@ function renderCatalog() {
 
 const NO_BRAND = '\u0000';
 const OPEN_RE = /\babiert[oa]s?\b/i;
+const BULK_RE = /(^|[^\p{L}])(a\s*)?granel(?![\p{L}])/iu;
 
 /** Lo que le falta (o le sobra) a la ficha de un producto. */
 function issuesOf(c) {
   const out = [];
   if (OPEN_RE.test(c.brand || '')) out.push('“Abierto” en la marca');
-  if (!c.brand) out.push('Sin marca');
+  if (BULK_RE.test(c.brand || '')) out.push('“A granel” en la marca');
+  if (!c.brand && !isBulkPack(c.pack)) out.push('Sin marca');
   if (!c.category || c.category === 'Otros' || !S().categories.includes(c.category)) out.push('Sin categoría');
   return out;
 }
@@ -935,9 +945,9 @@ function renameBrand(b) {
   if (ok) toast(brand ? `Marca cambiada a ${brand}` : 'Marca quitada');
 }
 
-/** "ABIERTO // gallo" → "Gallo". */
-function cleanOpenBrand(brand) {
-  const b = (brand || '').replace(OPEN_RE, ' ').replace(/^[\s/\\·|:,;.\-–—()]+|[\s/\\·|:,;.\-–—()]+$/g, '').replace(/\s+/g, ' ').trim();
+/** "ABIERTO // gallo" → "Gallo". re: lo que se saca (por defecto, "abierto"). */
+function cleanOpenBrand(brand, re = OPEN_RE) {
+  const b = (brand || '').replace(re, ' ').replace(/^[\s/\\·|:,;.\-–—()]+|[\s/\\·|:,;.\-–—()]+$/g, '').replace(/\s+/g, ' ').trim();
   return b && b === b.toLowerCase() ? b.replace(/(^|\s)\p{L}/gu, (x) => x.toUpperCase()) : b;
 }
 
@@ -946,6 +956,24 @@ function fixOpenBrands(items) {
   if (!confirm(`¿Arreglar ${items.length} producto${items.length > 1 ? 's' : ''}?\n\n${lines.slice(0, 10).join('\n')}${lines.length > 10 ? '\n…' : ''}\n\nLo que esté en la despensa queda marcado como abierto. Si ya existía el mismo producto con esa marca, se unen.`)) return;
   const ok = items.filter((c) => rekeyProduct(c.key, { name: c.name, brand: cleanOpenBrand(c.brand) }, { markOpen: true })).length;
   toast(`Listo: ${ok} producto${ok === 1 ? '' : 's'} arreglado${ok === 1 ? '' : 's'}`);
+}
+
+/** "A granel" en la marca → envase Granel, sin marca (o con lo que quede) y contado en kg, g, l o ml. */
+function fixBulkBrands(items) {
+  const plan = items.map((c) => {
+    const brand = cleanOpenBrand(c.brand, BULK_RE);
+    const unit = BULK_UNITS.includes(c.unit) ? c.unit : 'kg';
+    const inv = stockOf(c.key);
+    const recount = unit !== c.unit && inv && !isOut(inv);
+    return { c, brand, unit, recount, line: `• ${c.name}: “${c.brand}” → ${brand ? `“${brand}”` : 'sin marca'}${unit !== c.unit ? ` (de ${c.unit || 'u'} a ${unit})` : ''}` };
+  });
+  const recount = plan.filter((x) => x.recount);
+  const lines = plan.map((x) => x.line);
+  if (!confirm(`¿Pasar ${items.length} producto${items.length > 1 ? 's' : ''} a envase Granel?\n\n${lines.slice(0, 12).join('\n')}${lines.length > 12 ? '\n…' : ''}\n\n`
+    + (recount.length ? `Ojo: ${recount.map((x) => x.c.name).join(', ')} se contaba${recount.length > 1 ? 'n' : ''} en unidades; la cantidad queda igual pero en kg, revisala.\n\n` : '')
+    + 'Si ya existía el mismo producto con esa marca, se unen.')) return;
+  const ok = plan.filter(({ c, brand, unit }) => rekeyProduct(c.key, { name: c.name, brand, pack: 'Granel', size: '', unit })).length;
+  toast(`Listo: ${ok} producto${ok === 1 ? '' : 's'} a granel`);
 }
 
 /**
@@ -1035,6 +1063,9 @@ const keyOf = (p) => catKey(p.name, p.brand);
 const entryOf = (p) => { const k = keyOf(p); const c = state.household?.catalog?.[k]; return c?.name ? { key: k, ...c } : null; };
 /** El ítem de la despensa de ese producto (o undefined). */
 const stockOf = (key) => state.products.find((p) => keyOf(p) === key);
+/** Se compra suelto (a granel): siempre está "abierto", no se marca. */
+const isBulkPack = (pack) => /^\s*(a\s+)?granel\s*$/i.test(pack || '');
+const isBulk = (p) => isBulkPack(entryOf(p)?.pack);
 /** "Caja de 1 l", "500 g", "Botella"… */
 const packLabel = (c) => (!c ? '' : c.pack && c.size ? `${c.pack} de ${c.size}` : c.pack || c.size || '');
 
@@ -1855,7 +1886,7 @@ function pickProduct(c) {
 function renderOpenBox() {
   const p = state.editing;
   const box = $('#open-box');
-  box.hidden = !p || isOut(p);
+  box.hidden = !p || isOut(p) || isBulk(p);
   if (box.hidden) return;
   const open = isOpen(p);
   $('#open-text').textContent = open
@@ -2111,7 +2142,9 @@ function addEditingToList() {
 /* =========================================================================
    Ficha del producto (Productos)
    ========================================================================= */
-const PACKS = ['Botella', 'Caja', 'Bolsa', 'Lata', 'Frasco', 'Paquete', 'Sachet', 'Pote', 'Bandeja', 'Doypack', 'Rollo', 'Unidad suelta'];
+const PACKS = ['Botella', 'Caja', 'Bolsa', 'Lata', 'Frasco', 'Paquete', 'Sachet', 'Pote', 'Bandeja', 'Doypack', 'Rollo', 'Unidad suelta', 'Granel'];
+/** Unidades posibles para algo a granel (se compra suelto, por peso o volumen). */
+const BULK_UNITS = ['kg', 'g', 'l', 'ml'];
 
 /** c = producto de la lista (con su key) o null para uno nuevo. opts: thenStock, fromStock. */
 function openProductEditor(c, prefill = {}, note = '', opts = {}) {
@@ -2127,9 +2160,8 @@ function openProductEditor(c, prefill = {}, note = '', opts = {}) {
   };
   fillSelect(f.elements.category, s.categories, v.category);
   fillSelect(f.elements.location, s.locations, v.location);
-  fillSelect(f.elements.unit, Object.keys(UNITS), v.unit);
-  [...f.elements.unit.options].forEach((o) => { o.textContent = unitName(o.value) === o.value ? o.value : `${unitName(o.value)} (${o.value})`; });
-  for (const k of ['name', 'brand', 'pack', 'size', 'barcode', 'notes', 'unit', 'location', 'category']) f.elements[k].value = v[k] ?? '';
+  fillUnitSelect(f.elements.unit, isBulkPack(v.pack) ? BULK_UNITS : Object.keys(UNITS), v.unit);
+  for (const k of ['name', 'brand', 'pack', 'size', 'barcode', 'notes', 'location', 'category']) f.elements[k].value = v[k] ?? '';
 
   const brands = [...new Set([...state.products, ...catalog()].map((x) => x.brand).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'es'));
   $('#brand-list').replaceChildren(...brands.map((b) => h('option', { value: b })));
@@ -2156,8 +2188,25 @@ function openProductEditor(c, prefill = {}, note = '', opts = {}) {
   if (!c && !v.name) f.elements.name.focus();
 }
 
+function fillUnitSelect(sel, units, value) {
+  fillSelect(sel, units);
+  sel.value = units.includes(value) ? value : units[0];
+  [...sel.options].forEach((o) => { o.textContent = unitName(o.value) === o.value ? o.value : `${unitName(o.value)} (${o.value})`; });
+}
+
+/** Granel: sin "Contenido" y solo unidades de peso o volumen. */
+function syncBulkFields() {
+  const f = $('#product-form');
+  const bulk = isBulkPack(f.elements.pack.value);
+  $('#size-field').hidden = bulk;
+  $('#bulk-hint').hidden = !bulk;
+  const units = bulk ? BULK_UNITS : Object.keys(UNITS);
+  if (f.elements.unit.options.length !== units.length) fillUnitSelect(f.elements.unit, units, f.elements.unit.value);
+}
+
 function syncProductForm() {
   const f = $('#product-form');
+  syncBulkFields();
   renderPhotoEdit();
   const key = catKey(f.elements.name.value.trim(), f.elements.brand.value.trim());
   const clash = f.elements.name.value.trim() && key !== state.prodKey && state.household?.catalog?.[key];
@@ -2173,8 +2222,9 @@ function submitProduct(e) {
   const val = (k) => f.elements[k].value.trim();
   const name = val('name');
   if (!name) { f.elements.name.focus(); toast('Escribí el nombre del producto.'); return; }
+  const bulk = isBulkPack(val('pack'));
   const data = {
-    name, brand: val('brand'), pack: val('pack'), size: val('size'),
+    name, brand: val('brand'), pack: bulk ? 'Granel' : val('pack'), size: bulk ? '' : val('size'),
     category: f.elements.category.value, unit: f.elements.unit.value, location: f.elements.location.value,
     barcode: val('barcode') || null, notes: val('notes'),
   };

@@ -208,7 +208,7 @@
 
       <div class="grid2">
         <label class="field">Envase<input name="pack" autocomplete="off" placeholder="Ej: Caja" list="pack-list"></label>
-        <label class="field">Contenido<input name="size" autocomplete="off" placeholder="Ej: 1 l, 500 g"></label>
+        <label class="field" id="size-field">Contenido<input name="size" autocomplete="off" placeholder="Ej: 1 l, 500 g"></label>
       </div>
       <datalist id="pack-list"></datalist>
 
@@ -216,6 +216,7 @@
         <label class="field">Categoría<select name="category"></select></label>
         <label class="field">Se cuenta en<select name="unit"></select></label>
       </div>
+      <p class="hint" id="bulk-hint" hidden>A granel: se cuenta por peso o volumen y no hace falta marcarlo como abierto.</p>
       <label class="field">Dónde se guarda<select name="location"></select></label>
 
       <input type="hidden" name="barcode">
