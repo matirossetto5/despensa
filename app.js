@@ -79,6 +79,11 @@ const state = {
   status: 'all',        // filtro del resumen: all | expired | soon | low
   loc: '',              // filtro por ubicación
   q: '',
+  cq: '',               // Productos: búsqueda
+  cview: 'products',    // Productos: products | brands
+  cfilter: '',          // Productos: '' | in | out | todo
+  cbrand: '',           // Productos: filtro por marca
+  csort: localStorage.getItem('csort') || 'category',
   sort: localStorage.getItem('sort') || 'location',
   editing: null,
   pendingName: null,
@@ -473,6 +478,7 @@ function bindStatic() {
   pf.elements.brand.addEventListener('input', syncProductForm);
   $('#product-delete').addEventListener('click', deleteProduct);
   $('#product-stock').addEventListener('click', productToStock);
+  $('#product-variant').addEventListener('click', productVariant);
   $('#photo-input').addEventListener('change', pickPhoto);
   $('#photo-remove').addEventListener('click', () => { state.photoDraft = null; renderPhotoEdit(); });
   $('#photo-preview').addEventListener('click', () => {
@@ -748,21 +754,35 @@ function productRow(p) {
    ========================================================================= */
 function renderCatalog() {
   ensureView('catalog', () => [
+    h('div', { class: 'segmented wide', id: 'cat-view' }),
     h('div', { class: 'searchbar' },
       h('label', { class: 'search' }, icon('search', 18),
-        h('input', { type: 'search', placeholder: 'Buscar producto', 'aria-label': 'Buscar producto', value: state.cq || '', oninput: (e) => { state.cq = e.target.value; renderCatalog(); } }))),
+        h('input', { type: 'search', id: 'cat-q', placeholder: 'Buscar producto o marca', 'aria-label': 'Buscar producto o marca', value: state.cq || '', oninput: (e) => { state.cq = e.target.value; renderCatalog(); } })),
+      h('select', { class: 'sort', id: 'cat-sort', 'aria-label': 'Ordenar', onchange: (e) => { state.csort = e.target.value; localStorage.setItem('csort', state.csort); renderCatalog(); } },
+        [['category', 'Por categoría'], ['name', 'De la A a la Z'], ['uses', 'Más comprados'], ['recent', 'Recientes']]
+          .map(([v, t]) => h('option', { value: v, selected: v === state.csort }, t)))),
+    h('div', { id: 'cat-fix' }),
     h('div', { class: 'chips', id: 'cat-chips' }),
     h('div', { id: 'cat-list' }),
   ]);
   const all = catalog();
-  const has = (c) => { const inv = stockOf(c.key); return inv && !isOut(inv); };
-  const filters = [['', 'Todos', all.length], ['in', 'En la despensa', all.filter(has).length], ['out', 'Sin stock', all.filter((c) => !has(c)).length]];
-  $('#cat-chips').replaceChildren(...filters.map(([k, label, n]) => h('button', {
-    class: `chip${(state.cfilter || '') === k ? ' active' : ''}`, onclick: () => { state.cfilter = k; renderCatalog(); },
-  }, label, ' ', h('span', { class: 'muted' }, n))));
+  const brandsView = state.cview === 'brands';
+  $('#cat-view').replaceChildren(...[['products', `Productos ${all.length}`], ['brands', `Marcas ${brandList(all).length}`]].map(([k, t]) =>
+    h('button', { class: state.cview === k ? 'active' : '', onclick: () => { state.cview = k; renderCatalog(); } }, t)));
+  $('#cat-sort').hidden = brandsView;
+  $('#cat-q').placeholder = brandsView ? 'Buscar marca' : 'Buscar producto o marca';
+
+  // Productos con "abierto" escrito en la marca (de antes de que existiera "Lo abrí").
+  const withOpen = all.filter((c) => OPEN_RE.test(c.brand || ''));
+  $('#cat-fix').replaceChildren(...(withOpen.length && !brandsView ? [h('div', { class: 'fix-box' },
+    h('div', {},
+      h('b', {}, `${withOpen.length} producto${withOpen.length > 1 ? 's tienen' : ' tiene'} “abierto” en la marca`),
+      h('small', {}, 'Ahora eso se marca en la despensa con “Lo abrí”. Se limpia la marca y queda marcado como abierto.')),
+    h('button', { class: 'btn', onclick: () => fixOpenBrands(withOpen) }, 'Arreglar'))] : []));
 
   const list = $('#cat-list');
   if (!all.length) {
+    $('#cat-chips').replaceChildren();
     list.replaceChildren(h('div', { class: 'empty' }, icon('tag', 40),
       h('p', { class: 'serif', style: 'font-size:19px;color:var(--text)' }, 'Todavía no hay productos'),
       h('p', {}, 'Cargá cada producto una vez, con su marca, foto y envase. Después lo sumás a la despensa con un toque.'),
@@ -770,34 +790,232 @@ function renderCatalog() {
         h('button', { class: 'btn primary', onclick: () => openProductEditor(null) }, icon('plus', 18), 'Nuevo producto'))));
     return;
   }
+  if (brandsView) return renderBrands(all);
+
+  // Filtros
+  const has = (c) => { const inv = stockOf(c.key); return inv && !isOut(inv); };
+  const byBrand = (c) => !state.cbrand || (state.cbrand === NO_BRAND ? !c.brand : norm(c.brand) === norm(state.cbrand));
+  const pool = all.filter(byBrand);
+  const nTodo = pool.filter((c) => issuesOf(c).length).length;
+  const filters = [['', 'Todos'], ['in', 'En la despensa'], ['out', 'Sin stock'], ...(nTodo || state.cfilter === 'todo' ? [['todo', 'Para ordenar']] : [])];
+  const pass = { '': () => true, in: has, out: (c) => !has(c), todo: (c) => issuesOf(c).length > 0 };
+  if (!pass[state.cfilter || '']) state.cfilter = '';
+  const chips = filters.map(([k, label]) => h('button', {
+    class: `chip${(state.cfilter || '') === k ? ' active' : ''}${k === 'todo' ? ' todo' : ''}`, onclick: () => { state.cfilter = k; renderCatalog(); },
+  }, label, ' ', h('span', { class: 'muted' }, pool.filter(pass[k]).length)));
+  if (state.cbrand) {
+    chips.unshift(h('button', { class: 'chip active', 'aria-label': 'Quitar filtro de marca', onclick: () => { state.cbrand = ''; renderCatalog(); } },
+      state.cbrand === NO_BRAND ? 'Sin marca' : state.cbrand, ' ', icon('x', 13)), h('span', { class: 'chip-sep' }));
+  }
+  $('#cat-chips').replaceChildren(...chips);
+
   const q = norm(state.cq);
-  const items = all.filter((c) =>
-    (!q || norm(c.name).includes(q) || norm(c.brand).includes(q) || norm(packLabel(c)).includes(q)) &&
-    (!state.cfilter || (state.cfilter === 'in' ? has(c) : !has(c))));
+  const items = pool.filter((c) => (!q || norm(`${c.name} ${c.brand} ${packLabel(c)} ${c.notes || ''}`).includes(q)) && pass[state.cfilter || ''](c));
   if (!items.length) {
     list.replaceChildren(h('div', { class: 'empty' }, icon('search', 36), h('p', {}, 'Ningún producto coincide.'),
-      h('button', { class: 'btn', onclick: () => openProductEditor(null, { name: state.cq || '' }) }, icon('plus', 16), 'Crear producto')));
+      h('div', { class: 'inline', style: 'justify-content:center;margin-top:12px' },
+        h('button', { class: 'btn', onclick: () => openProductEditor(null, { name: state.cq || '' }) }, icon('plus', 16), 'Crear producto'),
+        state.cbrand || state.cfilter ? h('button', { class: 'link', onclick: () => { Object.assign(state, { cbrand: '', cfilter: '' }); renderCatalog(); } }, 'Quitar filtros') : null)));
     return;
   }
-  const byName = (a, b) => a.name.localeCompare(b.name, 'es') || (a.brand || '').localeCompare(b.brand || '', 'es');
-  const cats = [...new Set([...S().categories, ...items.map((c) => c.category || 'Otros')])];
-  list.replaceChildren(...cats
-    .map((cat) => [cat, items.filter((c) => (c.category || 'Otros') === cat).sort(byName)])
-    .filter(([, g]) => g.length)
-    .map(([cat, g]) => group(cat, g.map(catalogRow), String(g.length))));
+
+  // Las marcas de un mismo producto van juntas, la habitual primero.
+  const byName = (a, b) => a.name.localeCompare(b.name, 'es');
+  const families = (list) => {
+    const m = new Map();
+    for (const c of list) { const n = norm(c.name); if (!m.has(n)) m.set(n, []); m.get(n).push(c); }
+    return [...m.values()].map((v) => v.sort(byUsual));
+  };
+  const rows = (fams) => fams.flatMap((f) => f.map((c, i) => catalogRow(c, { variant: i > 0, family: f.length })));
+  const sort = state.csort;
+  if (sort === 'category') {
+    const cats = [...new Set([...S().categories, ...items.map((c) => c.category || 'Otros')])];
+    list.replaceChildren(...cats
+      .map((cat) => [cat, families(items.filter((c) => (c.category || 'Otros') === cat)).sort((a, b) => byName(a[0], b[0]))])
+      .filter(([, f]) => f.length)
+      .map(([cat, f]) => group(cat, rows(f), String(f.reduce((s, x) => s + x.length, 0)))));
+    return;
+  }
+  const score = {
+    name: null,
+    uses: (f) => -f.reduce((s, c) => s + (c.uses || 0), 0),
+    recent: (f) => -Math.max(...f.map((c) => c.lastUsed || c.since || 0)),
+  }[sort];
+  const fams = families(items).sort((a, b) => (score ? score(a) - score(b) : 0) || byName(a[0], b[0]));
+  list.replaceChildren(group(null, rows(fams)));
 }
 
-function catalogRow(c) {
+const NO_BRAND = '\u0000';
+const OPEN_RE = /\babiert[oa]s?\b/i;
+
+/** Lo que le falta (o le sobra) a la ficha de un producto. */
+function issuesOf(c) {
+  const out = [];
+  if (OPEN_RE.test(c.brand || '')) out.push('“Abierto” en la marca');
+  if (!c.brand) out.push('Sin marca');
+  if (!c.category || c.category === 'Otros' || !S().categories.includes(c.category)) out.push('Sin categoría');
+  return out;
+}
+
+function catalogRow(c, { variant = false, family = 1 } = {}) {
   const inv = stockOf(c.key);
-  return h('div', { class: 'row' },
-    thumbEl(c, { onEmpty: () => openProductEditor(c) }),
-    h('button', { class: 'row-main', 'aria-label': `Editar ${c.name}`, onclick: () => openProductEditor(c) },
-      h('div', { class: 'row-title' }, c.name),
-      h('div', { class: 'row-sub' }, [c.brand, packLabel(c)].filter(Boolean).join(' · ') || 'Sin marca')),
+  const issues = state.cfilter === 'todo' ? issuesOf(c) : [];
+  const title = variant ? (c.brand || 'Sin marca') : c.name;
+  const sub = variant
+    ? [packLabel(c), c.uses ? `${c.uses} ${c.uses === 1 ? 'compra' : 'compras'}` : null]
+    : [c.brand || 'Sin marca', packLabel(c), family > 1 ? `${family} marcas` : null];
+  return h('div', { class: `row${variant ? ' variant' : ''}` },
+    variant ? null : thumbEl(c, { onEmpty: () => openProductEditor(c) }),
+    h('button', { class: 'row-main', 'aria-label': `Editar ${c.name}${c.brand ? ` ${c.brand}` : ''}`, onclick: () => openProductEditor(c) },
+      h('div', { class: 'row-title' }, title),
+      h('div', { class: 'row-sub' }, sub.filter(Boolean).join(' · ')),
+      issues.length ? h('div', { class: 'row-tags' }, issues.map((t) => h('span', { class: 'tag warn' }, t))) : null),
     inv && !isOut(inv)
       ? h('button', { class: 'row-main stock', style: 'flex:none', 'aria-label': `Ver ${c.name} en la despensa`, onclick: () => openEditor(inv) },
-        h('b', {}, `${fmtNum(inv.quantity)} ${inv.unit}`), 'en despensa')
+        h('b', {}, `${fmtNum(inv.quantity)} ${inv.unit}`), isOpen(inv) ? 'abierto' : 'en despensa')
       : h('button', { class: 'btn', 'aria-label': `Agregar ${c.name} a la despensa`, onclick: () => pickProduct(c) }, icon('plus', 16), 'Despensa'));
+}
+
+/** Marcas con sus productos, de la más usada a la menos. */
+function brandList(all) {
+  const m = new Map();
+  for (const c of all) {
+    if (!c.brand) continue;
+    const k = norm(c.brand);
+    if (!m.has(k)) m.set(k, { names: new Map(), items: [] });
+    const b = m.get(k);
+    b.items.push(c);
+    b.names.set(c.brand, (b.names.get(c.brand) || 0) + 1);
+  }
+  return [...m.values()].map((b) => ({
+    brand: [...b.names.entries()].sort((x, y) => y[1] - x[1])[0][0],
+    items: b.items,
+  })).sort((a, b) => a.brand.localeCompare(b.brand, 'es'));
+}
+
+function renderBrands(all) {
+  $('#cat-chips').replaceChildren();
+  const q = norm(state.cq);
+  const brands = brandList(all).filter((b) => !q || norm(b.brand).includes(q));
+  const noBrand = all.filter((c) => !c.brand);
+  const list = $('#cat-list');
+  if (!brands.length && !(noBrand.length && !q)) {
+    list.replaceChildren(h('div', { class: 'empty' }, icon('search', 36), h('p', {}, 'Ninguna marca coincide.')));
+    return;
+  }
+  const show = (brand) => { Object.assign(state, { cview: 'products', cbrand: brand, cfilter: '', cq: '' }); $('#view').dataset.tab = ''; renderCatalog(); };
+  const row = (b) => {
+    const inStock = b.items.filter((c) => { const inv = stockOf(c.key); return inv && !isOut(inv); }).length;
+    return h('div', { class: 'row' },
+      h('span', { class: 'brand-mark', 'aria-hidden': 'true' }, b.brand.trim().charAt(0).toUpperCase()),
+      h('button', { class: 'row-main', 'aria-label': `Ver productos de ${b.brand}`, onclick: () => show(b.brand) },
+        h('div', { class: 'row-title' }, b.brand),
+        h('div', { class: 'row-sub' }, b.items.map((c) => c.name).sort((x, y) => x.localeCompare(y, 'es')).join(', ')),
+        h('div', { class: 'row-sub' }, [`${b.items.length} producto${b.items.length > 1 ? 's' : ''}`, inStock ? `${inStock} en la despensa` : null].filter(Boolean).join(' · '))),
+      h('button', { class: 'icon-btn', 'aria-label': `Cambiar el nombre de ${b.brand}`, title: 'Cambiar nombre', onclick: () => renameBrand(b) }, icon('edit', 18)));
+  };
+  list.replaceChildren(
+    group(null, brands.map(row)),
+    noBrand.length && !q ? group(null, [h('div', { class: 'row' },
+      h('span', { class: 'brand-mark muted', 'aria-hidden': 'true' }, '–'),
+      h('button', { class: 'row-main', onclick: () => show(NO_BRAND) },
+        h('div', { class: 'row-title' }, 'Sin marca'),
+        h('div', { class: 'row-sub' }, `${noBrand.length} producto${noBrand.length > 1 ? 's' : ''}`)))]) : null,
+    h('p', { class: 'footnote' }, 'Tocá una marca para ver sus productos. Con el lápiz le cambiás el nombre en todos.'));
+}
+
+function renameBrand(b) {
+  const next = prompt(`Nuevo nombre para “${b.brand}” (se cambia en ${b.items.length} producto${b.items.length > 1 ? 's' : ''}):`, b.brand);
+  if (next == null) return;
+  const brand = next.trim();
+  if (brand === b.brand) return;
+  const merges = b.items.filter((c) => catKey(c.name, brand) !== c.key && state.household?.catalog?.[catKey(c.name, brand)]);
+  if (merges.length && !confirm(`${merges.map((c) => c.name).join(', ')} ya ${merges.length > 1 ? 'existen' : 'existe'} con la marca “${brand || 'sin marca'}”. ¿Unirlos?`)) return;
+  const ok = b.items.filter((c) => rekeyProduct(c.key, { name: c.name, brand })).length;
+  if (ok) toast(brand ? `Marca cambiada a ${brand}` : 'Marca quitada');
+}
+
+/** "ABIERTO // gallo" → "Gallo". */
+function cleanOpenBrand(brand) {
+  const b = (brand || '').replace(OPEN_RE, ' ').replace(/^[\s/\\·|:,;.\-–—()]+|[\s/\\·|:,;.\-–—()]+$/g, '').replace(/\s+/g, ' ').trim();
+  return b && b === b.toLowerCase() ? b.replace(/(^|\s)\p{L}/gu, (x) => x.toUpperCase()) : b;
+}
+
+function fixOpenBrands(items) {
+  const lines = items.map((c) => `• ${c.name}: “${c.brand}” → ${cleanOpenBrand(c.brand) ? `“${cleanOpenBrand(c.brand)}”` : 'sin marca'}`);
+  if (!confirm(`¿Arreglar ${items.length} producto${items.length > 1 ? 's' : ''}?\n\n${lines.slice(0, 10).join('\n')}${lines.length > 10 ? '\n…' : ''}\n\nLo que esté en la despensa queda marcado como abierto. Si ya existía el mismo producto con esa marca, se unen.`)) return;
+  const ok = items.filter((c) => rekeyProduct(c.key, { name: c.name, brand: cleanOpenBrand(c.brand) }, { markOpen: true })).length;
+  toast(`Listo: ${ok} producto${ok === 1 ? '' : 's'} arreglado${ok === 1 ? '' : 's'}`);
+}
+
+/**
+ * Cambia los datos de un producto (nombre, marca…) y arrastra lo que está en la despensa,
+ * la foto, el historial de compras y la lista. Si ya hay otro producto con ese nombre y
+ * esa marca, los une en uno: se suman las cantidades y las compras.
+ * markOpen: lo que esté en la despensa queda marcado como abierto. photo: false si la foto se maneja aparte.
+ * Devuelve la clave nueva, o null si no se pudo.
+ */
+function rekeyProduct(oldKey, data, { markOpen = false, photo = true } = {}) {
+  const cat = state.household?.catalog || {};
+  const old = cat[oldKey];
+  if (!old) return null;
+  const name = data.name ?? old.name;
+  const brand = data.brand ?? old.brand ?? '';
+  const key = catKey(name, brand);
+  const target = key !== oldKey ? cat[key] : null;
+  const inv = stockOf(oldKey);
+  const tInv = target ? stockOf(key) : null;
+  if (inv && tInv && inv.id !== tInv.id && inv.unit !== tInv.unit) {
+    toast(`No se pudo unir ${name}: uno se cuenta en ${inv.unit} y el otro en ${tInv.unit}.`);
+    return null;
+  }
+
+  let entry;
+  const patch = {};
+  if (key === oldKey) {
+    entry = { ...old, ...data };
+    for (const [k, v] of Object.entries(data)) patch[`catalog.${key}.${k}`] = v;
+  } else {
+    entry = { ...old, ...data, name, brand };
+    if (target) {
+      for (const [k, v] of Object.entries(target)) if (v != null && v !== '' && !(k in data)) entry[k] = v;
+      entry.name = target.name;
+      entry.brand = target.brand;
+      entry.uses = (target.uses || 0) + (old.uses || 0);
+      entry.since = Math.min(target.since || Date.now(), old.since || Date.now());
+      entry.lastUsed = Math.max(target.lastUsed || 0, old.lastUsed || 0);
+    }
+    for (const k of Object.keys(entry)) if (entry[k] === undefined) delete entry[k];
+    patch[`catalog.${oldKey}`] = { __del: true };
+    patch[`catalog.${key}`] = entry;
+  }
+  be.patchHousehold(state.hid, patch);
+
+  if (key !== oldKey) {
+    if (photo) { if (state.thumbs.has(key)) removePhoto(oldKey); else movePhoto(oldKey, key); }
+    state.purchases.filter((x) => x.key === oldKey)
+      .forEach((x) => be.update(state.hid, 'purchases', x.id, { name: entry.name, brand: entry.brand, key }));
+  }
+
+  const openOf = (p) => (markOpen && !isOut(p) ? { at: toISO(new Date(p.updatedAt || Date.now())), loc: null, from: null } : null);
+  const fields = {};
+  for (const k of ['name', 'brand', 'category', 'unit', 'barcode', 'notes']) if (entry[k] !== undefined) fields[k] = entry[k];
+  if (inv && tInv && inv.id !== tInv.id) {
+    saveProduct(tInv.id, {
+      ...lotsPatch([...lotsOf(tInv), ...lotsOf(inv)]),
+      useLog: [...(tInv.useLog || []), ...(inv.useLog || [])].sort((a, b) => a[0] - b[0]).slice(-40),
+      open: tInv.open || inv.open || openOf(inv),
+    });
+    be.remove(state.hid, 'products', inv.id);
+    state.shopping.filter((x) => x.productId === inv.id)
+      .forEach((x) => be.update(state.hid, 'shopping', x.id, { productId: tInv.id, name: entry.name }));
+  } else if (inv) {
+    const open = !inv.open && openOf(inv);
+    saveProduct(inv.id, { ...fields, ...(open ? { open } : {}) });
+    if (key !== oldKey) state.shopping.filter((x) => x.productId === inv.id)
+      .forEach((x) => be.update(state.hid, 'shopping', x.id, { name: entry.name }));
+  }
+  return key;
 }
 
 function saveProduct(id, patch) {
@@ -1922,6 +2140,7 @@ function openProductEditor(c, prefill = {}, note = '', opts = {}) {
   $('#product-note').hidden = !note;
   $('#product-note').textContent = note;
   $('#product-delete').hidden = !c;
+  $('#product-variant').hidden = !c;
   const inv = c && stockOf(c.key);
   const stockBtn = $('#product-stock');
   stockBtn.hidden = !c || opts.fromStock;
@@ -1966,31 +2185,15 @@ function submitProduct(e) {
     toast('Ya hay un producto con ese nombre y esa marca.');
     return;
   }
-  const now = Date.now();
-  const patch = {};
   if (!oldKey) {
-    patch[`catalog.${key}`] = { ...data, minStock: S().minStockDefault, uses: 0, since: now, lastUsed: now };
-  } else if (oldKey === key) {
-    for (const [k, v] of Object.entries(data)) patch[`catalog.${key}.${k}`] = v;
+    const now = Date.now();
+    be.patchHousehold(state.hid, { [`catalog.${key}`]: { ...data, minStock: S().minStockDefault, uses: 0, since: now, lastUsed: now } });
   } else {
-    patch[`catalog.${oldKey}`] = { __del: true };
-    patch[`catalog.${key}`] = { ...cat[oldKey], ...data };
+    // Arrastra lo que está en la despensa, el historial de compras y la lista.
+    rekeyProduct(oldKey, data, { photo: false });
   }
-  be.patchHousehold(state.hid, patch);
   applyPhotoDraft(key, oldKey);
-
-  // Lo que está en la despensa toma los datos nuevos del producto.
   const fields = { name: data.name, brand: data.brand, category: data.category, unit: data.unit, barcode: data.barcode, notes: data.notes };
-  if (oldKey) {
-    const inv = stockOf(oldKey);
-    if (inv) saveProduct(inv.id, fields);
-    if (oldKey !== key) {
-      state.purchases.filter((x) => x.key === oldKey)
-        .forEach((x) => be.update(state.hid, 'purchases', x.id, { name: data.name, brand: data.brand, key }));
-      if (inv) state.shopping.filter((x) => x.productId === inv.id)
-        .forEach((x) => be.update(state.hid, 'shopping', x.id, { name: data.name }));
-    }
-  }
 
   const opts = state.prodOpts || {};
   $('#product-dialog').close();
@@ -2027,6 +2230,15 @@ function deleteProduct() {
     be.patchHousehold(state.hid, { [`catalog.${key}`]: c });
     if (inv) { const { id, ...data } = inv; be.set(state.hid, 'products', id, data); }
   });
+}
+
+/** Otra marca del mismo producto: se copia la ficha y se escribe la marca. */
+function productVariant() {
+  const f = $('#product-form');
+  const base = {};
+  for (const k of ['name', 'pack', 'size', 'category', 'unit', 'location']) base[k] = f.elements[k].value;
+  openProductEditor(null, { ...base, brand: '' }, `Otra marca de ${base.name}.`);
+  f.elements.brand.focus();
 }
 
 function productToStock() {
