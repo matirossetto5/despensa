@@ -12,7 +12,7 @@ export const firebaseConfig = {
 
 // Valores iniciales de cada despensa. Después se cambian desde Ajustes, dentro de la app.
 export const DEFAULT_SETTINGS = {
-  minStockDefault: 1,   // stock mínimo que se propone al cargar un producto nuevo
+  minStockDefault: 0,   // stock mínimo de un producto nuevo (0 = sin alerta: no pasa solo a compras)
   expiryWarnDays: 7,    // días de anticipación para avisar vencimientos
   categories: ['Almacén', 'Lácteos', 'Carnes', 'Frutas y verduras', 'Congelados', 'Conservas', 'Bebidas', 'Snacks y dulces', 'Limpieza', 'Higiene', 'Otros'],
   locations: ['Despensa', 'Alacena', 'Heladera', 'Freezer', 'Lavadero', 'Baño'],

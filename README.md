@@ -7,12 +7,14 @@ Inventario compartido de la despensa para usar en pareja. Es una web app instala
 **Dos secciones: Productos y Despensa**
 - **Productos**: la ficha de cada producto, que se carga una sola vez: nombre, **marca**, **foto**, **envase y contenido** (ej: Caja de 1 l), categoría, en qué se cuenta (u, kg, l…), dónde se guarda y notas.
   - Buscador por nombre, marca, envase o notas. Orden por categoría, de la A a la Z, más comprados o recientes. Filtros: todos, en la despensa, sin stock y **Para ordenar** (sin marca, sin categoría o con "abierto" escrito en la marca).
-  - Un mismo producto puede tener varias marcas: aparecen juntas, la habitual primero. Desde la ficha, **+ Cargar otra marca** copia los datos y solo falta escribir la marca.
+  - **Producto → marcas → presentaciones.** Un producto (ej: Harina integral) agrupa todas sus marcas y presentaciones (Pureza · Paquete de 1 kg, Morixe · Paquete de 500 g…). Se ven juntas bajo el producto, con el total en la despensa arriba y el stock de cada una abajo. Con el **+** del producto (o **+ Otra marca o presentación** en la ficha) se carga otra: se copian los datos y se cambia la marca, el envase o el contenido. Una misma marca puede tener varias presentaciones, cada una con su stock y su historial de precios.
+  - La **categoría es del producto**: al cambiarla en una ficha, la toman todas sus marcas. Si alguna quedó en otra categoría, aparece un aviso con **Unificar**.
   - Vista **Marcas**: cada marca con sus productos. Tocarla filtra los productos; con el lápiz se le cambia el nombre en todos (si queda igual a otro producto, se unen).
   - Si alguna marca tiene "a granel" escrito, aparece un aviso con **Arreglar**: limpia la marca, pone Envase: Granel y lo pasa a kg si se contaba en unidades (avisa para revisar la cantidad).
   - Si alguna marca tiene "ABIERTO" escrito (de antes de que existiera **Lo abrí**), aparece un aviso con **Arreglar**: limpia la marca, marca como abierto lo que está en la despensa y une los duplicados.
   - **A granel**: en Envase se elige **Granel**. Se cuenta por peso o volumen (kg, g, l, ml), no se pide el contenido, no se marca como abierto y no figura como "sin marca". En la despensa aparece "a granel".
-- **Despensa**: lo que hay en casa. Al tocar **Agregar** se elige un producto de la lista (o se crea uno nuevo) y se carga cantidad, ubicación, vencimiento y precio. Desde ahí, **Editar producto** abre la ficha.
+- **Despensa**: lo que hay en casa. Las marcas de un mismo producto van juntas (como en Productos), con el total arriba y el − / + de cada una. Los **agotados** quedan al final de su grupo con un botón **A compras**: no pasan solos a la lista.
+- **Despensa** (cargar): Al tocar **Agregar** se elige un producto de la lista (o se crea uno nuevo) y se carga cantidad, ubicación, vencimiento y precio. Desde ahí, **Editar producto** abre la ficha.
 - Si cambiás el nombre, la marca o la foto en Productos, se actualiza también lo que está en la despensa y el historial de precios.
 
 **Inventario**
@@ -36,8 +38,9 @@ Inventario compartido de la despensa para usar en pareja. Es una web app instala
 - Los productos a granel no se marcan como abiertos.
 
 **Alertas de stock**
-- Cada producto tiene su propia alerta: un interruptor y "Avisar si quedan menos de N".
-- En Ajustes se define el **stock mínimo por defecto** para productos nuevos. Hay un botón para aplicarlo a todos los que no tienen alerta.
+- Cada producto tiene su propia alerta: un interruptor y "Avisar si quedan menos de N". Con la alerta, cuando queda poco (pero algo queda) pasa solo a compras.
+- Lo agotado no pasa solo a compras: se manda con **A compras** (en la fila o en el aviso al agotarse).
+- En Ajustes, el **stock mínimo por defecto** de los productos nuevos es **sin stock (0)**: sin alerta. Si se pone un número, aparece un botón para aplicarlo a todos los que no tienen alerta.
 
 **Lista de compras**
 - Se arma sola con lo que bajó del mínimo e indica cuánto llevar.
@@ -46,7 +49,9 @@ Inventario compartido de la despensa para usar en pareja. Es una web app instala
 
 **Ajustes**
 - Nombre de la despensa, código para invitar a tu pareja y lista de integrantes.
-- Categorías y ubicaciones editables.
+- Categorías y ubicaciones: se agregan, se quitan (si nadie las usa) y **se renombran tocándolas**; el cambio llega a la despensa, Productos y los gastos. Si el nombre nuevo ya existe, se unen.
+- **Avanzado** (plegado): unirse a otra despensa o dejar esta.
+- Las preguntas (borrar, unir, arreglar…) usan ventanas propias de la app, no las del navegador.
 - Tema automático, claro u oscuro.
 - Notificaciones diarias.
 - Exportar el inventario a Excel (CSV).
