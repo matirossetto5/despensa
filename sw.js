@@ -1,6 +1,6 @@
 // Service worker: permite instalar la app y abrirla sin conexión.
 // Los datos los maneja Firestore (con su propia copia local); acá solo se guarda la app en sí.
-const CACHE = 'despensa-v10';
+const CACHE = 'despensa-v11';
 const SHELL = [
   './', './index.html', './styles.css', './app.js', './config.js', './icons.js',
   './firebase-data.js', './manifest.webmanifest', './icons/icon-192.png', './icons/icon-512.png',
@@ -30,8 +30,8 @@ self.addEventListener('fetch', (e) => {
     return;
   }
 
-  // Librerías con versión fija (Firebase, lector de códigos): primero la copia guardada.
-  if (url.hostname === 'www.gstatic.com' || url.hostname === 'esm.sh') {
+  // Librerías con versión fija (Firebase): primero la copia guardada.
+  if (url.hostname === 'www.gstatic.com') {
     e.respondWith(caches.match(e.request).then((hit) => hit || fetch(e.request).then((res) => put(e.request, res))));
   }
 });

@@ -5,7 +5,7 @@ Inventario compartido de la despensa para usar en pareja. Es una web app instala
 ## Qué hace
 
 **Dos secciones: Productos y Despensa**
-- **Productos**: la ficha de cada producto, que se carga una sola vez: nombre, **marca**, **foto**, **envase y contenido** (ej: Caja de 1 l), categoría, en qué se cuenta (u, kg, l…), dónde se guarda, código de barras y notas. Un mismo producto puede tener varias marcas, cada una con su ficha. Filtros: todos, en la despensa, sin stock.
+- **Productos**: la ficha de cada producto, que se carga una sola vez: nombre, **marca**, **foto**, **envase y contenido** (ej: Caja de 1 l), categoría, en qué se cuenta (u, kg, l…), dónde se guarda y notas. Un mismo producto puede tener varias marcas, cada una con su ficha. Filtros: todos, en la despensa, sin stock.
 - **Despensa**: lo que hay en casa. Al tocar **Agregar** se elige un producto de la lista (o se crea uno nuevo) y se carga cantidad, ubicación, vencimiento y precio. Desde ahí, **Editar producto** abre la ficha.
 - Si cambiás el nombre, la marca o la foto en Productos, se actualiza también lo que está en la despensa y el historial de precios.
 
@@ -13,7 +13,7 @@ Inventario compartido de la despensa para usar en pareja. Es una web app instala
 - Cantidad, ubicación, **vencimiento** y tandas de cada producto.
 - Botones − / + en cada producto. El paso depende de la unidad: 1 u, 0,5 kg, 100 g, etc.
 - Resumen arriba con **vencidos**, **por vencer** y **para reponer**. Tocarlos filtra la lista.
-- Búsqueda por nombre, marca o código; filtro por ubicación; orden por ubicación, categoría, vencimiento, nombre o recientes.
+- Búsqueda por nombre o marca; filtro por ubicación; orden por ubicación, categoría, vencimiento, nombre o recientes.
 - Si elegís un producto que ya está en la despensa, suma la cantidad (o una tanda nueva) en vez de duplicarlo.
 - Cada producto muestra quién lo modificó por última vez y cuándo.
 - Si eliminás algo por error, aparece **Deshacer**.
@@ -36,11 +36,6 @@ Inventario compartido de la despensa para usar en pareja. Es una web app instala
 - Se arma sola con lo que bajó del mínimo e indica cuánto llevar.
 - Se pueden **agregar cosas a mano**. Si coinciden con un producto del inventario, al marcarlas como compradas se suman solas.
 - **Compartir la lista** por WhatsApp u otra app.
-
-**Escáner**
-- Botón de escanear arriba en Despensa y en Productos. Lee el código de barras con la cámara y busca nombre, marca, contenido y categoría en [Open Food Facts](https://world.openfoodfacts.org).
-- Si ya está en la despensa, le suma uno; si ya tiene ficha, lo agrega; si es nuevo, primero abre la ficha del producto y después la despensa.
-- Si la cámara no anda, se puede escribir el número.
 
 **Ajustes**
 - Nombre de la despensa, código para invitar a tu pareja y lista de integrantes.

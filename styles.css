@@ -193,7 +193,6 @@ a.btn { text-decoration: none; color: var(--text); }
 .photo-dialog img { max-width: 94vw; max-height: 80vh; border-radius: 10px; }
 .photo-dialog p { color: #eee; margin: 0; text-align: center; padding: 0 16px; }
 .photo-dialog .icon-btn { position: fixed; top: calc(12px + env(safe-area-inset-top)); right: 12px; color: #fff; background: rgba(255,255,255,.12); }
-#scan-photo-btn { display: flex; gap: 8px; justify-content: center; align-items: center; cursor: pointer; }
 
 /* Listas agrupadas */
 .group { margin-top: 18px; }
@@ -314,15 +313,6 @@ fieldset.box legend { font-size: 12.5px; color: var(--muted); padding: 0 6px; }
 .sheet-foot { display: flex; gap: 8px; align-items: center; }
 .sheet-foot .btn { white-space: nowrap; }
 .sheet-foot .primary { margin-left: auto; min-width: 140px; }
-
-/* Escáner */
-.scan-dialog { background: #000; border-radius: 0; max-width: none; width: 100%; height: 100dvh; max-height: none; margin: 0; }
-.scan-wrap { position: relative; height: 100%; display: grid; place-items: center; }
-.scan-wrap video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
-.scan-frame { position: relative; width: min(80vw, 340px); height: 150px; border: 2px solid rgba(255,255,255,.85); border-radius: 12px; box-shadow: 0 0 0 100vmax rgba(0,0,0,.5); }
-.scan-status { position: absolute; top: calc(28px + env(safe-area-inset-top)); left: 0; right: 0; text-align: center; color: #fff; margin: 0; padding: 0 16px; }
-.scan-manual { position: absolute; bottom: calc(28px + env(safe-area-inset-bottom)); left: 18px; right: 18px; display: grid; gap: 10px; }
-.scan-manual .inline input { background: rgba(255,255,255,.95); color: #111; }
 
 /* Aviso flotante */
 .toast {

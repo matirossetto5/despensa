@@ -106,13 +106,9 @@
 
       <!-- Paso 1 (solo al agregar): elegir el producto -->
       <div id="pick-box" class="stack-tight" hidden>
-        <div class="field">
-          <span>¿Qué producto?</span>
-          <div class="inline">
-            <input id="pick-q" type="search" autocomplete="off" placeholder="Buscar en tus productos" aria-label="Buscar producto">
-            <button type="button" class="btn" id="pick-scan" aria-label="Escanear código"><i data-icon="scan" data-size="18"></i></button>
-          </div>
-        </div>
+        <label class="field">¿Qué producto?
+          <input id="pick-q" type="search" autocomplete="off" placeholder="Buscar en tus productos">
+        </label>
         <div id="pick-list" class="list-card pick-list"></div>
       </div>
 
@@ -221,13 +217,7 @@
       </div>
       <label class="field">Dónde se guarda<select name="location"></select></label>
 
-      <div class="field">
-        <span>Código de barras</span>
-        <div class="inline">
-          <input name="barcode" inputmode="numeric" autocomplete="off" placeholder="Opcional" aria-label="Código de barras">
-          <button type="button" class="btn" id="product-scan" aria-label="Escanear código"><i data-icon="scan" data-size="18"></i></button>
-        </div>
-      </div>
+      <input type="hidden" name="barcode">
       <label class="field">Notas<input name="notes" autocomplete="off" placeholder="Opcional"></label>
       <p class="meta" id="product-meta"></p>
 
@@ -314,25 +304,6 @@
         <button type="button" class="icon-btn" id="spend-next" aria-label="Mes siguiente"><i data-icon="chevronRight"></i></button>
       </div>
       <div id="spend-body"></div>
-    </div>
-  </dialog>
-
-  <!-- Escáner -->
-  <dialog id="scan-dialog" class="scan-dialog">
-    <div class="scan-wrap">
-      <video id="scan-video" playsinline muted></video>
-      <div class="scan-frame"></div>
-      <p id="scan-status" class="scan-status">Apuntá al código de barras</p>
-      <form class="scan-manual" id="scan-manual">
-        <div class="inline">
-          <input name="code" inputmode="numeric" placeholder="O escribí el número del código" autocomplete="off">
-          <button class="btn primary" type="submit">OK</button>
-        </div>
-        <label class="btn block" id="scan-photo-btn"><i data-icon="image" data-size="18"></i>Leer el código desde una foto
-          <input type="file" id="scan-photo" accept="image/*" hidden>
-        </label>
-        <button type="button" class="btn block" id="scan-cancel">Cancelar</button>
-      </form>
     </div>
   </dialog>
 

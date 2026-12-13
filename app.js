@@ -462,7 +462,6 @@ function bindStatic() {
     e.preventDefault();
     $('#pick-list .row')?.click();
   });
-  $('#pick-scan').addEventListener('click', () => { dlg.close(); scanAndHandle(); });
 
   // Productos: ficha del producto
   const pdlg = $('#product-dialog');
@@ -474,16 +473,6 @@ function bindStatic() {
   pf.elements.brand.addEventListener('input', syncProductForm);
   $('#product-delete').addEventListener('click', deleteProduct);
   $('#product-stock').addEventListener('click', productToStock);
-  $('#product-scan').addEventListener('click', async () => {
-    const code = await scan();
-    if (!code) return;
-    pf.elements.barcode.value = code;
-    if (pf.elements.name.value.trim()) return;
-    const known = catalogByBarcode(code);
-    const info = known || await lookupBarcode(code);
-    if (!info) return toast('No encontré el producto: completá los datos.');
-    fillProductForm({ ...info, barcode: code }, true);
-  });
   $('#photo-input').addEventListener('change', pickPhoto);
   $('#photo-remove').addEventListener('click', () => { state.photoDraft = null; renderPhotoEdit(); });
   $('#photo-preview').addEventListener('click', () => {
@@ -540,25 +529,6 @@ function bindStatic() {
   $('#delete-btn').addEventListener('click', deleteEditing);
   $('#to-list-btn').addEventListener('click', addEditingToList);
 
-  // Escáner
-  $('#scan-cancel').addEventListener('click', () => stopScan(null));
-  $('#scan-photo').addEventListener('change', async (e) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file) return;
-    const status = $('#scan-status');
-    status.textContent = 'Buscando el código en la foto…';
-    const code = await decodePhoto(file);
-    if (code) stopScan(code);
-    else status.textContent = 'No encontré un código en la foto. Probá con otra más cerca y nítida, o escribí el número.';
-  });
-  $('#scan-dialog').addEventListener('cancel', (e) => { e.preventDefault(); stopScan(null); });
-  $('#scan-manual').addEventListener('submit', (e) => {
-    e.preventDefault();
-    const code = e.target.elements.code.value.replace(/\D/g, '');
-    if (code) { e.target.reset(); stopScan(code); }
-  });
-
   // Conexión
   const syncOnline = () => { $('#offline').hidden = !be || be.demo || navigator.onLine; };
   addEventListener('online', syncOnline);
@@ -600,13 +570,11 @@ function renderTopbar() {
     $('#view-title').textContent = 'Despensa';
     const n = state.products.length;
     $('#view-sub').textContent = [hhName, state.loaded ? `${n} producto${n === 1 ? '' : 's'}` : ''].filter(Boolean).join(' · ');
-    actions.append(h('button', { class: 'icon-btn', 'aria-label': 'Escanear', title: 'Escanear', onclick: scanAndHandle }, icon('scan')));
   } else if (state.tab === 'catalog') {
     const n = catalog().length;
     $('#view-title').textContent = 'Productos';
     $('#view-sub').textContent = `${n} producto${n === 1 ? '' : 's'} · marca, foto y envase`;
     actions.append(
-      h('button', { class: 'icon-btn', 'aria-label': 'Escanear producto', title: 'Escanear', onclick: scanForCatalog }, icon('scan')),
       h('button', { class: 'icon-btn', 'aria-label': 'Nuevo producto', title: 'Nuevo producto', onclick: () => openProductEditor(null) }, icon('plus')));
   } else if (state.tab === 'shopping') {
     const n = shoppingAuto().length + state.shopping.length;
@@ -641,7 +609,7 @@ function renderInventory() {
     h('div', { class: 'summary', id: 'inv-summary' }),
     h('div', { class: 'searchbar' },
       h('label', { class: 'search' }, icon('search', 18),
-        h('input', { type: 'search', placeholder: 'Buscar', 'aria-label': 'Buscar por nombre, marca o código', value: state.q, oninput: (e) => { state.q = e.target.value; renderInventory(); } })),
+        h('input', { type: 'search', placeholder: 'Buscar', 'aria-label': 'Buscar por nombre o marca', value: state.q, oninput: (e) => { state.q = e.target.value; renderInventory(); } })),
       h('select', { class: 'sort', 'aria-label': 'Ordenar', onchange: (e) => { state.sort = e.target.value; localStorage.setItem('sort', state.sort); renderInventory(); } },
         [['location', 'Por ubicación'], ['category', 'Por categoría'], ['expiry', 'Por vencimiento'], ['name', 'Por nombre'], ['recent', 'Recientes']]
           .map(([v, t]) => h('option', { value: v, selected: v === state.sort }, t)))),
@@ -682,10 +650,9 @@ function renderInventory() {
   if (!state.products.length) {
     list.replaceChildren(h('div', { class: 'empty' }, icon('box', 40),
       h('p', { class: 'serif', style: 'font-size:19px;color:var(--text)' }, 'La despensa está vacía'),
-      h('p', {}, 'Cargá productos a mano o escaneando el código de barras.'),
+      h('p', {}, 'Tocá Agregar y elegí un producto de tu lista (o creá uno nuevo).'),
       h('div', { class: 'inline', style: 'justify-content:center;margin-top:16px' },
-        h('button', { class: 'btn primary', onclick: () => openEditor(null) }, icon('plus', 18), 'Agregar'),
-        h('button', { class: 'btn', onclick: scanAndHandle }, icon('scan', 18), 'Escanear'))));
+        h('button', { class: 'btn primary', onclick: () => openEditor(null) }, icon('plus', 18), 'Agregar'))));
     return;
   }
 
@@ -710,7 +677,7 @@ const atLoc = (p, l) => p.location === l || (isOpen(p) && p.open.loc === l);
 function filterProducts() {
   const q = norm(state.q);
   return state.products.filter((p) =>
-    (!q || norm(p.name).includes(q) || norm(p.brand).includes(q) || (p.barcode || '').includes(q)) &&
+    (!q || norm(p.name).includes(q) || norm(p.brand).includes(q)) &&
     (!state.loc || atLoc(p, state.loc)) &&
     (state.status === 'all' ||
       (state.status === 'open' && isOpen(p)) ||
@@ -800,13 +767,12 @@ function renderCatalog() {
       h('p', { class: 'serif', style: 'font-size:19px;color:var(--text)' }, 'Todavía no hay productos'),
       h('p', {}, 'Cargá cada producto una vez, con su marca, foto y envase. Después lo sumás a la despensa con un toque.'),
       h('div', { class: 'inline', style: 'justify-content:center;margin-top:16px' },
-        h('button', { class: 'btn primary', onclick: () => openProductEditor(null) }, icon('plus', 18), 'Nuevo producto'),
-        h('button', { class: 'btn', onclick: scanForCatalog }, icon('scan', 18), 'Escanear'))));
+        h('button', { class: 'btn primary', onclick: () => openProductEditor(null) }, icon('plus', 18), 'Nuevo producto'))));
     return;
   }
   const q = norm(state.cq);
   const items = all.filter((c) =>
-    (!q || norm(c.name).includes(q) || norm(c.brand).includes(q) || norm(packLabel(c)).includes(q) || (c.barcode || '').includes(q)) &&
+    (!q || norm(c.name).includes(q) || norm(c.brand).includes(q) || norm(packLabel(c)).includes(q)) &&
     (!state.cfilter || (state.cfilter === 'in' ? has(c) : !has(c))));
   if (!items.length) {
     list.replaceChildren(h('div', { class: 'empty' }, icon('search', 36), h('p', {}, 'Ningún producto coincide.'),
@@ -990,7 +956,6 @@ async function openPhoto(p, draft) {
   $('#photo-dialog').showModal();
 }
 
-const catalogByBarcode = (code) => code && catalog().find((c) => c.barcode === code);
 
 /** Datos para precargar el formulario desde el catálogo. */
 function fromCatalog(c) {
@@ -1481,7 +1446,7 @@ function applyTheme() {
 
 function exportCSV() {
   const cols = [['name', 'Producto'], ['brand', 'Marca'], ['quantity', 'Cantidad'], ['unit', 'Unidad'], ['location', 'Ubicación'],
-    ['category', 'Categoría'], ['expiry', 'Vencimiento'], ['minStock', 'Stock mínimo'], ['open', 'Abierto'], ['barcode', 'Código'], ['notes', 'Notas']];
+    ['category', 'Categoría'], ['expiry', 'Vencimiento'], ['minStock', 'Stock mínimo'], ['open', 'Abierto'], ['notes', 'Notas']];
   const cell = (v) => {
     let s = v == null ? '' : String(v);
     if (/^[=+\-@]/.test(s)) s = `'${s}`; // evita que Excel lo interprete como fórmula
@@ -1513,7 +1478,7 @@ function syncAlertRow() {
 /**
  * Abre la despensa de un producto. p = ítem de la despensa (editar) o null (agregar).
  * Al agregar, prefill trae el producto (de Productos); sin producto se muestra el buscador.
- * opts.newLot: suma una tanda vacía de esa cantidad (al escanear algo que ya tienen).
+ * opts.newLot: suma una tanda vacía de esa cantidad (al elegir algo que ya tienen).
  * opts.fresh: el producto recién se creó (puede no estar todavía en la lista).
  * El precio se pide al cargar algo nuevo o al sumar una tanda.
  */
@@ -1636,7 +1601,7 @@ function renderPicker() {
   const raw = $('#pick-q').value.trim();
   const q = norm(raw);
   const matches = catalog()
-    .filter((c) => !q || norm(c.name).includes(q) || norm(c.brand).includes(q) || (c.barcode || '').includes(q))
+    .filter((c) => !q || norm(c.name).includes(q) || norm(c.brand).includes(q))
     .sort((a, b) => (q ? Number(!norm(a.name).startsWith(q)) - Number(!norm(b.name).startsWith(q)) : 0) || byUsual(a, b))
     .slice(0, 40);
   const exact = matches.some((c) => norm(c.name) === q);
@@ -1972,16 +1937,6 @@ function openProductEditor(c, prefill = {}, note = '', opts = {}) {
   if (!c && !v.name) f.elements.name.focus();
 }
 
-/** Completa campos vacíos (al escanear): no pisa lo que ya escribieron. */
-function fillProductForm(info, onlyEmpty) {
-  const f = $('#product-form');
-  for (const k of ['name', 'brand', 'size', 'barcode']) {
-    if (info[k] && (!onlyEmpty || !f.elements[k].value.trim())) f.elements[k].value = info[k];
-  }
-  if (info.category && S().categories.includes(info.category)) f.elements.category.value = info.category;
-  syncProductForm();
-}
-
 function syncProductForm() {
   const f = $('#product-form');
   renderPhotoEdit();
@@ -2080,155 +2035,6 @@ function productToStock() {
   if (!c) return;
   $('#product-dialog').close();
   pickProduct({ key, ...c });
-}
-
-/* =========================================================================
-   Código de barras
-   ========================================================================= */
-/** Escanear desde la despensa: si ya lo tienen suma, si lo conocen lo agrega, si no crea el producto. */
-async function scanAndHandle() {
-  const code = await scan();
-  if (!code) return;
-  const existing = state.products.find((p) => p.barcode === code);
-  if (existing) return addMore(existing);
-  const known = catalogByBarcode(code);
-  if (known) return pickProduct(known);
-  toast('Buscando el producto…');
-  const info = await lookupBarcode(code);
-  openProductEditor(null, { barcode: code, ...(info || {}) },
-    info ? 'Producto nuevo: revisá los datos y seguí para cargarlo en la despensa.' : 'No lo encontré en la base pública: completá los datos.',
-    { thenStock: true });
-}
-
-/** Escanear desde Productos: abre la ficha (o crea una nueva). */
-async function scanForCatalog() {
-  const code = await scan();
-  if (!code) return;
-  const known = catalogByBarcode(code);
-  if (known) return openProductEditor(known);
-  toast('Buscando el producto…');
-  const info = await lookupBarcode(code);
-  openProductEditor(null, { barcode: code, ...(info || {}) }, info ? '' : 'No lo encontré en la base pública: completá los datos.');
-}
-
-const CATEGORY_HINTS = [
-  [/frozen|congelad/, 'Congelados'],
-  [/dair|milk|yogh?urt|chees|lacteo/, 'Lácteos'],
-  [/meat|poultr|fish|seafood|carne/, 'Carnes'],
-  [/canned|conserv/, 'Conservas'],
-  [/beverage|drink|water|juice|soda|bebida/, 'Bebidas'],
-  [/snack|sweet|chocolate|cand|biscuit|cookie|dulce/, 'Snacks y dulces'],
-  [/fruit|vegetable|verdura/, 'Frutas y verduras'],
-  [/pasta|rice|cereal|flour|oil|sugar|coffee|tea|mate|legume|condiment|sauce/, 'Almacén'],
-  [/clean|detergent|limpieza/, 'Limpieza'],
-  [/hygien|shampoo|soap|toothpaste|higiene/, 'Higiene'],
-];
-
-/** Busca el producto en Open Food Facts (base abierta y gratuita). */
-async function lookupBarcode(code) {
-  try {
-    const r = await fetch(`https://world.openfoodfacts.org/api/v2/product/${encodeURIComponent(code)}.json?fields=product_name,product_name_es,brands,quantity,categories_tags`);
-    if (!r.ok) return null;
-    const { status, product } = await r.json();
-    if (status !== 1 || !product) return null;
-    const name = (product.product_name_es || product.product_name || '').trim();
-    if (!name) return null;
-    const brand = (product.brands || '').split(',')[0].trim();
-    const size = (product.quantity || '').trim();
-    const tags = (product.categories_tags || []).join(' ');
-    const category = CATEGORY_HINTS.find(([re, cat]) => re.test(tags) && S().categories.includes(cat))?.[1];
-    return { name, brand, ...(size ? { size } : {}), ...(category ? { category } : {}) };
-  } catch {
-    return null;
-  }
-}
-
-let scanSession = null;
-
-/** Abre la cámara y devuelve el código leído (o null si se cancela). */
-function scan() {
-  return new Promise(async (resolve) => {
-    const dlg = $('#scan-dialog');
-    const video = $('#scan-video');
-    const status = $('#scan-status');
-    scanSession = { resolve, stream: null, timer: null, controls: null };
-    status.textContent = 'Apuntá al código de barras';
-    dlg.showModal();
-    if (!navigator.mediaDevices?.getUserMedia) {
-      status.textContent = 'La cámara necesita una conexión segura (https). Podés escribir el número abajo.';
-      return;
-    }
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' }, audio: false });
-      if (!scanSession) { stream.getTracks().forEach((t) => t.stop()); return; }
-      scanSession.stream = stream;
-      video.srcObject = stream;
-      await video.play();
-
-      if ('BarcodeDetector' in window) {
-        const det = new window.BarcodeDetector({ formats: BARCODE_FORMATS });
-        const tick = async () => {
-          if (!scanSession) return;
-          try {
-            const [hit] = await det.detect(video);
-            if (hit?.rawValue) return stopScan(hit.rawValue);
-          } catch { /* cuadro todavía no listo */ }
-          scanSession.timer = setTimeout(tick, 150);
-        };
-        tick();
-      } else {
-        // iPhone y navegadores sin lector nativo: librería ZXing.
-        status.textContent = 'Preparando el lector…';
-        const { BrowserMultiFormatReader } = await import('https://esm.sh/@zxing/browser@0.1.5');
-        if (!scanSession) return;
-        status.textContent = 'Apuntá al código de barras';
-        scanSession.controls = await new BrowserMultiFormatReader().decodeFromStream(stream, video, (res) => {
-          if (res && scanSession) stopScan(res.getText());
-        });
-      }
-    } catch (err) {
-      status.textContent = err?.name === 'NotAllowedError'
-        ? 'Sin permiso para usar la cámara. Podés escribir el número abajo.'
-        : 'No se pudo abrir la cámara. Podés escribir el número abajo.';
-    }
-  });
-}
-
-const BARCODE_FORMATS = ['ean_13', 'ean_8', 'upc_a', 'upc_e', 'code_128', 'code_39'];
-
-/** Lee el código de barras de una foto (de la galería o recién sacada). */
-async function decodePhoto(file) {
-  if ('BarcodeDetector' in window) {
-    try {
-      const bmp = await createImageBitmap(file);
-      const [hit] = await new window.BarcodeDetector({ formats: BARCODE_FORMATS }).detect(bmp);
-      bmp.close?.();
-      if (hit?.rawValue) return hit.rawValue;
-    } catch { /* probamos con ZXing */ }
-  }
-  const url = URL.createObjectURL(file);
-  try {
-    const { BrowserMultiFormatReader } = await import('https://esm.sh/@zxing/browser@0.1.5');
-    const res = await new BrowserMultiFormatReader().decodeFromImageUrl(url);
-    return res?.getText() || null;
-  } catch {
-    return null;
-  } finally {
-    URL.revokeObjectURL(url);
-  }
-}
-
-function stopScan(code) {
-  const s = scanSession;
-  if (!s) return;
-  scanSession = null;
-  clearTimeout(s.timer);
-  try { s.controls?.stop(); } catch { /* ya detenido */ }
-  s.stream?.getTracks().forEach((t) => t.stop());
-  $('#scan-video').srcObject = null;
-  $('#scan-dialog').close();
-  if (code && navigator.vibrate) navigator.vibrate(60);
-  s.resolve(code);
 }
 
 /* =========================================================================
