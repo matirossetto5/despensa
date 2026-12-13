@@ -2,7 +2,8 @@
 // Se abre con ?demo (ej: http://localhost:8080/?demo). Sirve para probar la app sin configurar nada.
 import { DEFAULT_SETTINGS } from './config.js';
 
-const KEY = 'despensa-demo-v5';
+const KEY = 'despensa-demo-v6';
+const norm = (s) => (s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
 const iso = (d) => { const t = new Date(); t.setDate(t.getDate() + d); return t.toISOString().slice(0, 10); };
 const ago = (h) => Date.now() - h * 3600e3;
 
@@ -57,11 +58,32 @@ function seed() {
     ['Papel higiénico', 'Higienol', 'Higiene', 'u', 12, 6500, 2, 'Vos'],
   ].forEach((r, i) => buy(i, ...r));
 
+  // Ficha de algunos productos (envase y contenido).
+  const key = (n, b) => 'k_' + `${norm(n)}|${norm(b)}`.replace(/[^a-z0-9|]+/g, '_').replace(/\|/g, '__').slice(0, 120);
+  const catalog = {};
+  const packs = {
+    'Leche larga vida': ['Caja', '1 l'], 'Yerba mate': ['Paquete', '1 kg'], 'Aceite de girasol': ['Botella', '1,5 l'],
+    'Fideos tirabuzón': ['Paquete', '500 g'], 'Atún al natural': ['Lata', '170 g'], 'Galletitas de agua': ['Paquete', '3 x 100 g'],
+    'Arvejas congeladas': ['Bolsa', '500 g'], 'Detergente': ['Botella', '750 ml'], 'Jabón en polvo': ['Caja', '800 g'],
+    'Papel higiénico': ['Paquete', '4 rollos de 30 m'],
+  };
+  for (const p of Object.values(products)) {
+    const [pack, size] = packs[p.name] || ['', ''];
+    catalog[key(p.name, p.brand)] = {
+      name: p.name, brand: p.brand, barcode: null, category: p.category, location: p.location, unit: p.unit,
+      minStock: p.minStock, pack, size, notes: '', uses: 2, since: p.createdAt, lastUsed: p.updatedAt,
+    };
+  }
+  catalog[key('Café molido', 'La Virginia')] = {
+    name: 'Café molido', brand: 'La Virginia', barcode: null, category: 'Almacén', location: 'Alacena', unit: 'u',
+    minStock: 1, pack: 'Paquete', size: '250 g', notes: '', uses: 1, since: ago(400), lastUsed: ago(300),
+  };
+
   return {
     purchases,
     household: {
       id: 'DEMO2026', name: 'Nuestra despensa', members: ['demo', 'ana'],
-      memberNames: { demo: 'Vos', ana: 'Ana' }, settings: { ...DEFAULT_SETTINGS },
+      memberNames: { demo: 'Vos', ana: 'Ana' }, settings: { ...DEFAULT_SETTINGS }, catalog,
     },
     products,
     shopping: { s1: { name: 'Pan lactal', quantity: 1, unit: 'u', productId: null, addedBy: 'Ana', createdAt: ago(3) } },

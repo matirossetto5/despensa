@@ -60,7 +60,7 @@ input, select {
   border: 1px solid var(--line); background: var(--surface); font-size: 16px;
 }
 input:focus, select:focus { outline: 2px solid var(--accent); outline-offset: -1px; border-color: transparent; }
-label.field { display: grid; gap: 5px; font-size: 12.5px; color: var(--muted); letter-spacing: .01em; }
+label.field, div.field { display: grid; gap: 5px; font-size: 12.5px; color: var(--muted); letter-spacing: .01em; }
 .hint { font-size: 12.5px; color: var(--muted); margin: 0; }
 
 .btn {
@@ -193,7 +193,6 @@ a.btn { text-decoration: none; color: var(--text); }
 .photo-dialog img { max-width: 94vw; max-height: 80vh; border-radius: 10px; }
 .photo-dialog p { color: #eee; margin: 0; text-align: center; padding: 0 16px; }
 .photo-dialog .icon-btn { position: fixed; top: calc(12px + env(safe-area-inset-top)); right: 12px; color: #fff; background: rgba(255,255,255,.12); }
-#scan-photo-btn { display: flex; gap: 8px; justify-content: center; align-items: center; cursor: pointer; }
 
 /* Listas agrupadas */
 .group { margin-top: 18px; }
@@ -312,16 +311,8 @@ fieldset.box legend { font-size: 12.5px; color: var(--muted); padding: 0 6px; }
 .note { margin: 0; padding: 9px 12px; border-radius: 8px; background: var(--warn-soft); color: var(--warn); font-size: 13.5px; }
 .meta { font-size: 12.5px; color: var(--faint); margin: 0; }
 .sheet-foot { display: flex; gap: 8px; align-items: center; }
+.sheet-foot .btn { white-space: nowrap; }
 .sheet-foot .primary { margin-left: auto; min-width: 140px; }
-
-/* Escáner */
-.scan-dialog { background: #000; border-radius: 0; max-width: none; width: 100%; height: 100dvh; max-height: none; margin: 0; }
-.scan-wrap { position: relative; height: 100%; display: grid; place-items: center; }
-.scan-wrap video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
-.scan-frame { position: relative; width: min(80vw, 340px); height: 150px; border: 2px solid rgba(255,255,255,.85); border-radius: 12px; box-shadow: 0 0 0 100vmax rgba(0,0,0,.5); }
-.scan-status { position: absolute; top: calc(28px + env(safe-area-inset-top)); left: 0; right: 0; text-align: center; color: #fff; margin: 0; padding: 0 16px; }
-.scan-manual { position: absolute; bottom: calc(28px + env(safe-area-inset-bottom)); left: 18px; right: 18px; display: grid; gap: 10px; }
-.scan-manual .inline input { background: rgba(255,255,255,.95); color: #111; }
 
 /* Aviso flotante */
 .toast {
@@ -332,3 +323,21 @@ fieldset.box legend { font-size: 12.5px; color: var(--muted); padding: 0 6px; }
   width: max-content; max-width: calc(100vw - 32px); box-shadow: 0 6px 20px rgba(0,0,0,.18);
 }
 .toast button { background: none; border: 0; color: var(--bg); font-weight: 700; text-decoration: underline; padding: 0; }
+
+/* Ficha del producto dentro de la despensa */
+.prod-card { display: flex; align-items: center; gap: 12px; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface-2); }
+.prod-card .info { flex: 1; min-width: 0; }
+.prod-card .info b { display: block; font-size: 16px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.prod-card .info small { display: block; color: var(--muted); font-size: 13px; }
+.prod-card .link { font-size: 13.5px; flex: none; }
+
+/* Elegir producto al agregar */
+.pick-list { max-height: 46dvh; overflow-y: auto; }
+.pick-list .row { width: 100%; border: 0; background: none; text-align: left; color: var(--text); }
+.pick-list .row + .row { border-top: 1px solid var(--line); }
+.pick-list .row.create .row-title { color: var(--accent); }
+.pick-list .have { font-size: 12.5px; color: var(--muted); flex: none; }
+
+/* Productos */
+.row .stock { font-size: 13px; color: var(--muted); flex: none; text-align: right; }
+.row .stock b { display: block; color: var(--text); font-size: 14px; }
