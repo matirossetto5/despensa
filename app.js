@@ -933,7 +933,7 @@ function renderCatalog() {
 
   // Producto → sus marcas y presentaciones, todas juntas (aunque alguna tenga otra categoría).
   const byName = (a, b) => a[0].name.localeCompare(b[0].name, 'es');
-  const rows = (fams) => fams.flatMap((f) => (f.length === 1 ? [catalogRow(f[0])] : familyRows(f)));
+  const rows = (fams) => fams.flatMap(familyRows);
   const sort = state.csort;
   if (sort === 'category') {
     const fams = familiesOf(items);
@@ -996,28 +996,16 @@ function stockCell(c) {
     : h('button', { class: 'btn', 'aria-label': `Agregar ${label} a la despensa`, onclick: () => pickProduct(c) }, icon('plus', 16), 'Despensa');
 }
 
-function catalogRow(c) {
-  const issues = state.cfilter === 'todo' ? issuesOf(c) : [];
-  return h('div', { class: 'row' },
-    thumbEl(c, { onEmpty: () => openProductEditor(c) }),
-    h('button', { class: 'row-main', 'aria-label': `Editar ${c.name}${c.brand ? ` ${c.brand}` : ''}`, onclick: () => openProductEditor(c) },
-      h('div', { class: 'row-title' }, c.name),
-      h('div', { class: 'row-sub' }, [c.brand || (isBulkPack(c.pack) ? '' : 'Sin marca'), packLabel(c)].filter(Boolean).join(' · ')),
-      issues.length ? h('div', { class: 'row-tags' }, issues.map((t) => h('span', { class: 'tag warn' }, t))) : null),
-    stockCell(c));
-}
-
-/** Un producto con varias marcas o presentaciones: arriba el producto, abajo cada una. */
+/** Un producto: arriba el producto, abajo cada marca y presentación. */
 function familyRows(f) {
   const head = f[0];
   const all = siblingsOf(head.name);
   const nBrands = new Set(all.map((c) => norm(c.brand))).size;
   const nPres = all.length;
   const summary = stockSummary(all);
-  const brandNames = [...new Map(all.map((c) => [norm(c.brand), c.brand || 'Sin marca'])).values()];
   const sub = nBrands > 1
     ? `${nBrands} marcas${nPres > nBrands ? ` · ${nPres} presentaciones` : ''}`
-    : `${brandNames[0]} · ${nPres} presentaciones`;
+    : nPres > 1 ? `1 marca · ${nPres} presentaciones` : '1 marca';
   const add = () => openProductEditor(null, {
     name: head.name, category: familyCategory(all), unit: head.unit, location: head.location,
   }, `Otra marca o presentación de ${head.name}.`);
@@ -1028,14 +1016,15 @@ function familyRows(f) {
     h('div', { class: 'row-main' },
       h('div', { class: 'row-title' }, head.name),
       h('div', { class: 'row-sub' }, sub)),
-    h('div', { class: 'stock' }, h('b', {}, summary || 'Nada'), 'en despensa'));
+    // Con una sola marca, el stock ya está en su fila: arriba no se repite.
+    nPres > 1 ? h('div', { class: 'stock' }, h('b', {}, summary || 'Nada'), 'en despensa') : null);
   const kids = f.map((c, i) => {
     const issues = state.cfilter === 'todo' ? issuesOf(c) : [];
     const repeat = i > 0 && norm(f[i - 1].brand) === norm(c.brand);
     return h('div', { class: `row variant${repeat ? ' same-brand' : ''}` },
       h('button', { class: 'row-main', 'aria-label': `Editar ${[c.name, c.brand, packLabel(c)].filter(Boolean).join(' ')}`, onclick: () => openProductEditor(c) },
-        h('div', { class: 'row-title' }, c.brand || 'Sin marca'),
-        packLabel(c) ? h('div', { class: 'row-sub' }, packLabel(c)) : null,
+        h('div', { class: 'row-title' }, c.brand || (isBulkPack(c.pack) ? 'A granel' : 'Sin marca')),
+        packLabel(c) && !(isBulkPack(c.pack) && !c.brand) ? h('div', { class: 'row-sub' }, packLabel(c)) : null,
         issues.length ? h('div', { class: 'row-tags' }, issues.map((t) => h('span', { class: 'tag warn' }, t))) : null),
       stockCell(c));
   });
