@@ -902,7 +902,15 @@ function renderCatalog() {
   const pool = all.filter(byBrand);
   const nTodo = pool.filter((c) => issuesOf(c).length).length;
   const filters = [['', 'Todos'], ['in', 'En la despensa'], ['out', 'Sin stock'], ...(nTodo || state.cfilter === 'todo' ? [['todo', 'Para ordenar']] : [])];
-  const pass = { '': () => true, in: has, out: (c) => !has(c), todo: (c) => issuesOf(c).length > 0 };
+  // "En la despensa" y "Sin stock" son del producto: hay stock si alguna de sus marcas tiene.
+  // Así cada producto está en uno solo de los dos y se ve entero (con todas sus marcas).
+  const famHas = new Map(familiesOf(all).map((f) => [norm(f[0].name), f.some(has)]));
+  const pass = {
+    '': () => true,
+    in: (c) => famHas.get(norm(c.name)),
+    out: (c) => !famHas.get(norm(c.name)),
+    todo: (c) => issuesOf(c).length > 0,
+  };
   if (!pass[state.cfilter || '']) state.cfilter = '';
   const chips = filters.map(([k, label]) => h('button', {
     class: `chip${(state.cfilter || '') === k ? ' active' : ''}${k === 'todo' ? ' todo' : ''}`, onclick: () => { state.cfilter = k; renderCatalog(); },
@@ -1006,30 +1014,35 @@ function familyRows(f) {
   const nBrands = new Set(all.map((c) => norm(c.brand))).size;
   const nPres = all.length;
   const summary = stockSummary(all);
+  const brandNames = [...new Map(all.map((c) => [norm(c.brand), c.brand || 'Sin marca'])).values()];
   const sub = nBrands > 1
     ? `${nBrands} marcas${nPres > nBrands ? ` · ${nPres} presentaciones` : ''}`
-    : `${head.brand || 'Sin marca'} · ${nPres} presentaciones`;
+    : `${brandNames[0]} · ${nPres} presentaciones`;
   const add = () => openProductEditor(null, {
     name: head.name, category: familyCategory(all), unit: head.unit, location: head.location,
   }, `Otra marca o presentación de ${head.name}.`);
+  // Arriba, el producto con el total; la foto, de la marca que está en la despensa (si hay).
+  const face = f.find((c) => { const inv = stockOf(c.key); return inv && !isOut(inv); }) || head;
   const top = h('div', { class: 'row family' },
-    thumbEl(head, { onEmpty: () => openProductEditor(head) }),
+    thumbEl(face, { onEmpty: () => openProductEditor(face) }),
     h('div', { class: 'row-main' },
       h('div', { class: 'row-title' }, head.name),
       h('div', { class: 'row-sub' }, sub)),
-    summary ? h('div', { class: 'stock' }, h('b', {}, summary), 'en despensa') : null,
-    h('button', { class: 'icon-btn', 'aria-label': `Agregar otra marca o presentación de ${head.name}`, title: 'Otra marca o presentación', onclick: add }, icon('plus', 18)));
+    h('div', { class: 'stock' }, h('b', {}, summary || 'Nada'), 'en despensa'));
   const kids = f.map((c, i) => {
     const issues = state.cfilter === 'todo' ? issuesOf(c) : [];
     const repeat = i > 0 && norm(f[i - 1].brand) === norm(c.brand);
     return h('div', { class: `row variant${repeat ? ' same-brand' : ''}` },
       h('button', { class: 'row-main', 'aria-label': `Editar ${[c.name, c.brand, packLabel(c)].filter(Boolean).join(' ')}`, onclick: () => openProductEditor(c) },
         h('div', { class: 'row-title' }, c.brand || 'Sin marca'),
-        h('div', { class: 'row-sub' }, packLabel(c) || 'Sin envase cargado'),
+        packLabel(c) ? h('div', { class: 'row-sub' }, packLabel(c)) : null,
         issues.length ? h('div', { class: 'row-tags' }, issues.map((t) => h('span', { class: 'tag warn' }, t))) : null),
       stockCell(c));
   });
-  return [top, ...kids];
+  // Sumar otra marca va al final de sus marcas, no al lado del total (ahí parecía sumar stock).
+  const more = h('div', { class: 'row variant add-variant' },
+    h('button', { class: 'link', onclick: add }, icon('plus', 14), 'Otra marca'));
+  return [top, ...kids, more];
 }
 
 /** Todas las marcas de cada producto pasan a la categoría del producto. */

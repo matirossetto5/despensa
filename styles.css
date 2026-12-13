@@ -398,3 +398,6 @@ details.advanced > summary { cursor: pointer; list-style: none; justify-content:
 details.advanced > summary::-webkit-details-marker { display: none; }
 details.advanced > summary::after { content: '▸'; font-size: 12px; }
 details.advanced[open] > summary::after { content: '▾'; }
+.row.variant.add-variant { padding-top: 6px; padding-bottom: 10px; border-top-color: transparent; }
+.row.variant.add-variant::before { display: none; }
+.row.variant.add-variant .link { display: inline-flex; align-items: center; gap: 4px; font-size: 13.5px; }
