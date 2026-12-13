@@ -438,34 +438,61 @@ function bindStatic() {
 
   $$('.bottomnav [data-tab]').forEach((b) => b.addEventListener('click', () => setTab(b.dataset.tab)));
   $('#nav-add').addEventListener('click', () => openEditor(null));
-  $('#nav-scan').addEventListener('click', scanAndHandle);
 
-  // Editor
+  // Despensa: stock de un producto
   const dlg = $('#edit-dialog');
   const f = $('#edit-form');
   dlg.querySelector('[data-close]').addEventListener('click', () => dlg.close());
   dlg.addEventListener('click', (e) => { if (e.target === dlg) dlg.close(); });
+  // Ojo: los botones del contador NO pueden estar dentro de un <label>: en iPhone, tocar "+"
+  // también "tocaba" el primer botón del label (el "−") y el número no cambiaba.
   $$('[data-step]', f).forEach((b) => b.addEventListener('click', () => {
     const q = f.elements.quantity;
     q.value = Math.max(0, round(num(q.value) + Number(b.dataset.step) * step(f.elements.unit.value)));
+    updatePriceHint();
   }));
   $$('#quick-dates button').forEach((b) => b.addEventListener('click', () => {
     f.elements.expiry.value = b.dataset.days === '' ? '' : addDaysISO(Number(b.dataset.days));
   }));
-  f.elements.name.addEventListener('input', () => { renderSuggest(); updatePriceHint(); });
-  f.elements.brand.addEventListener('input', () => { renderSuggest(); updatePriceHint(); });
   f.elements.price.addEventListener('input', updatePriceHint);
+  f.elements.quantity.addEventListener('input', updatePriceHint);
+  $('#pick-q').addEventListener('input', renderPicker);
+  $('#pick-q').addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter') return;
+    e.preventDefault();
+    $('#pick-list .row')?.click();
+  });
+  $('#pick-scan').addEventListener('click', () => { dlg.close(); scanAndHandle(); });
+
+  // Productos: ficha del producto
+  const pdlg = $('#product-dialog');
+  const pf = $('#product-form');
+  pdlg.querySelector('[data-close]').addEventListener('click', () => pdlg.close());
+  pdlg.addEventListener('click', (e) => { if (e.target === pdlg) pdlg.close(); });
+  pf.addEventListener('submit', submitProduct);
+  pf.elements.name.addEventListener('input', syncProductForm);
+  pf.elements.brand.addEventListener('input', syncProductForm);
+  $('#product-delete').addEventListener('click', deleteProduct);
+  $('#product-stock').addEventListener('click', productToStock);
+  $('#product-scan').addEventListener('click', async () => {
+    const code = await scan();
+    if (!code) return;
+    pf.elements.barcode.value = code;
+    if (pf.elements.name.value.trim()) return;
+    const known = catalogByBarcode(code);
+    const info = known || await lookupBarcode(code);
+    if (!info) return toast('No encontré el producto: completá los datos.');
+    fillProductForm({ ...info, barcode: code }, true);
+  });
   $('#photo-input').addEventListener('change', pickPhoto);
   $('#photo-remove').addEventListener('click', () => { state.photoDraft = null; renderPhotoEdit(); });
   $('#photo-preview').addEventListener('click', () => {
-    const p = { name: f.elements.name.value.trim(), brand: f.elements.brand.value.trim() };
+    const p = { name: pf.elements.name.value.trim(), brand: pf.elements.brand.value.trim() };
     openPhoto(p, state.photoDraft || undefined);
   });
   const pd = $('#photo-dialog');
   pd.querySelector('[data-close]').addEventListener('click', () => pd.close());
   pd.addEventListener('click', (e) => { if (e.target === pd || e.target.id === 'photo-full') pd.close(); });
-  f.elements.quantity.addEventListener('input', updatePriceHint);
-  f.elements.unit.addEventListener('change', () => { if (state.lotMode) syncLotsLegend(); });
   $('#split-btn').addEventListener('click', () => {
     const q = Math.max(0, round(num(f.elements.quantity.value)));
     setLotMode([...(q > 0 ? [{ q, e: f.elements.expiry.value || null }] : []), { q: step(f.elements.unit.value), e: '' }]);
@@ -509,23 +536,9 @@ function bindStatic() {
   $('#spend-prev').addEventListener('click', () => { state.spendMonth = shiftMonth(state.spendMonth, -1); renderSpend(); });
   $('#spend-next').addEventListener('click', () => { state.spendMonth = shiftMonth(state.spendMonth, 1); renderSpend(); });
   f.elements.alertOn.addEventListener('change', syncAlertRow);
-  f.elements.unit.addEventListener('change', syncAlertRow);
   f.addEventListener('submit', saveEditor);
   $('#delete-btn').addEventListener('click', deleteEditing);
   $('#to-list-btn').addEventListener('click', addEditingToList);
-  $('#scan-into-form').addEventListener('click', async () => {
-    const code = await scan();
-    if (!code) return;
-    f.elements.barcode.value = code;
-    const known = catalogByBarcode(code);
-    if (known && !state.editing) { applySuggestion(known); return toast('Lo reconocí de compras anteriores.'); }
-    const info = known || await lookupBarcode(code);
-    if (!info) return toast('No encontré el producto: completá los datos.');
-    if (!f.elements.name.value) f.elements.name.value = info.name;
-    if (!f.elements.brand.value && info.brand) f.elements.brand.value = info.brand;
-    if (info.category && !state.editing) f.elements.category.value = info.category;
-    renderSuggest();
-  });
 
   // Escáner
   $('#scan-cancel').addEventListener('click', () => stopScan(null));
@@ -572,7 +585,9 @@ function render() {
   badge.textContent = pending;
   $$('.bottomnav [data-tab]').forEach((b) => b.classList.toggle('active', b.dataset.tab === state.tab));
   renderTopbar();
+  if ($('#edit-dialog').open && !state.picking) renderProdCard();
   if (state.tab === 'inventory') renderInventory();
+  else if (state.tab === 'catalog') renderCatalog();
   else if (state.tab === 'shopping') renderShopping();
   else renderSettings();
 }
@@ -585,6 +600,14 @@ function renderTopbar() {
     $('#view-title').textContent = 'Despensa';
     const n = state.products.length;
     $('#view-sub').textContent = [hhName, state.loaded ? `${n} producto${n === 1 ? '' : 's'}` : ''].filter(Boolean).join(' · ');
+    actions.append(h('button', { class: 'icon-btn', 'aria-label': 'Escanear', title: 'Escanear', onclick: scanAndHandle }, icon('scan')));
+  } else if (state.tab === 'catalog') {
+    const n = catalog().length;
+    $('#view-title').textContent = 'Productos';
+    $('#view-sub').textContent = `${n} producto${n === 1 ? '' : 's'} · marca, foto y envase`;
+    actions.append(
+      h('button', { class: 'icon-btn', 'aria-label': 'Escanear producto', title: 'Escanear', onclick: scanForCatalog }, icon('scan')),
+      h('button', { class: 'icon-btn', 'aria-label': 'Nuevo producto', title: 'Nuevo producto', onclick: () => openProductEditor(null) }, icon('plus')));
   } else if (state.tab === 'shopping') {
     const n = shoppingAuto().length + state.shopping.length;
     $('#view-title').textContent = 'Compras';
@@ -734,7 +757,7 @@ function productRow(p) {
   const where = state.sort === 'location' ? p.category : p.location;
   const dl = daysLeft(p);
   const sub = [
-    p.brand, where,
+    [p.brand, entryOf(p)?.size].filter(Boolean).join(' '), where,
     isOpen(p) && p.open.loc ? `abierto en ${p.open.loc}` : null,
     p.expiry && d > warnDays ? `vence ${fmtDate(p.expiry)}` : null,
     dated.length > 1 ? `${lots.length} tandas` : null,
@@ -752,6 +775,65 @@ function productRow(p) {
       h('button', { 'aria-label': `Sumar ${p.name}`, onclick: () => changeQty(p, 1) }, icon('plus', 16))));
 }
 
+/* =========================================================================
+   Productos: la ficha de cada producto (marca, foto, envase, código…).
+   Lo que hay y cuánto se maneja en la Despensa.
+   ========================================================================= */
+function renderCatalog() {
+  ensureView('catalog', () => [
+    h('div', { class: 'searchbar' },
+      h('label', { class: 'search' }, icon('search', 18),
+        h('input', { type: 'search', placeholder: 'Buscar producto', 'aria-label': 'Buscar producto', value: state.cq || '', oninput: (e) => { state.cq = e.target.value; renderCatalog(); } }))),
+    h('div', { class: 'chips', id: 'cat-chips' }),
+    h('div', { id: 'cat-list' }),
+  ]);
+  const all = catalog();
+  const has = (c) => { const inv = stockOf(c.key); return inv && !isOut(inv); };
+  const filters = [['', 'Todos', all.length], ['in', 'En la despensa', all.filter(has).length], ['out', 'Sin stock', all.filter((c) => !has(c)).length]];
+  $('#cat-chips').replaceChildren(...filters.map(([k, label, n]) => h('button', {
+    class: `chip${(state.cfilter || '') === k ? ' active' : ''}`, onclick: () => { state.cfilter = k; renderCatalog(); },
+  }, label, ' ', h('span', { class: 'muted' }, n))));
+
+  const list = $('#cat-list');
+  if (!all.length) {
+    list.replaceChildren(h('div', { class: 'empty' }, icon('tag', 40),
+      h('p', { class: 'serif', style: 'font-size:19px;color:var(--text)' }, 'Todavía no hay productos'),
+      h('p', {}, 'Cargá cada producto una vez, con su marca, foto y envase. Después lo sumás a la despensa con un toque.'),
+      h('div', { class: 'inline', style: 'justify-content:center;margin-top:16px' },
+        h('button', { class: 'btn primary', onclick: () => openProductEditor(null) }, icon('plus', 18), 'Nuevo producto'),
+        h('button', { class: 'btn', onclick: scanForCatalog }, icon('scan', 18), 'Escanear'))));
+    return;
+  }
+  const q = norm(state.cq);
+  const items = all.filter((c) =>
+    (!q || norm(c.name).includes(q) || norm(c.brand).includes(q) || norm(packLabel(c)).includes(q) || (c.barcode || '').includes(q)) &&
+    (!state.cfilter || (state.cfilter === 'in' ? has(c) : !has(c))));
+  if (!items.length) {
+    list.replaceChildren(h('div', { class: 'empty' }, icon('search', 36), h('p', {}, 'Ningún producto coincide.'),
+      h('button', { class: 'btn', onclick: () => openProductEditor(null, { name: state.cq || '' }) }, icon('plus', 16), 'Crear producto')));
+    return;
+  }
+  const byName = (a, b) => a.name.localeCompare(b.name, 'es') || (a.brand || '').localeCompare(b.brand || '', 'es');
+  const cats = [...new Set([...S().categories, ...items.map((c) => c.category || 'Otros')])];
+  list.replaceChildren(...cats
+    .map((cat) => [cat, items.filter((c) => (c.category || 'Otros') === cat).sort(byName)])
+    .filter(([, g]) => g.length)
+    .map(([cat, g]) => group(cat, g.map(catalogRow), String(g.length))));
+}
+
+function catalogRow(c) {
+  const inv = stockOf(c.key);
+  return h('div', { class: 'row' },
+    thumbEl(c, { onEmpty: () => openProductEditor(c) }),
+    h('button', { class: 'row-main', 'aria-label': `Editar ${c.name}`, onclick: () => openProductEditor(c) },
+      h('div', { class: 'row-title' }, c.name),
+      h('div', { class: 'row-sub' }, [c.brand, packLabel(c)].filter(Boolean).join(' · ') || 'Sin marca')),
+    inv && !isOut(inv)
+      ? h('button', { class: 'row-main stock', style: 'flex:none', 'aria-label': `Ver ${c.name} en la despensa`, onclick: () => openEditor(inv) },
+        h('b', {}, `${fmtNum(inv.quantity)} ${inv.unit}`), 'en despensa')
+      : h('button', { class: 'btn', 'aria-label': `Agregar ${c.name} a la despensa`, onclick: () => pickProduct(c) }, icon('plus', 16), 'Despensa'));
+}
+
 function saveProduct(id, patch) {
   be.update(state.hid, 'products', id, { ...patch, updatedAt: Date.now(), updatedBy: state.user.name });
 }
@@ -764,15 +846,25 @@ function saveProduct(id, patch) {
 const CATALOG_FIELDS = ['name', 'brand', 'barcode', 'category', 'location', 'unit', 'minStock'];
 const catKey = (name, brand) => 'k_' + `${norm(name)}|${norm(brand)}`.replace(/[^a-z0-9|]+/g, '_').replace(/\|/g, '__').slice(0, 120);
 const catalog = () => Object.entries(state.household?.catalog || {}).map(([key, c]) => ({ key, ...c })).filter((c) => c.name);
+const keyOf = (p) => catKey(p.name, p.brand);
+/** Ficha del producto (en Productos) de un ítem de la despensa. */
+const entryOf = (p) => { const k = keyOf(p); const c = state.household?.catalog?.[k]; return c?.name ? { key: k, ...c } : null; };
+/** El ítem de la despensa de ese producto (o undefined). */
+const stockOf = (key) => state.products.find((p) => keyOf(p) === key);
+/** "Caja de 1 l", "500 g", "Botella"… */
+const packLabel = (c) => (!c ? '' : c.pack && c.size ? `${c.pack} de ${c.size}` : c.pack || c.size || '');
 
 /** Guarda (o actualiza) el producto en el catálogo. use=true suma una compra. */
 function remember(p, use = true) {
   if (!state.hid || !p?.name) return;
   const key = catKey(p.name, p.brand);
   const patch = {};
-  for (const f of CATALOG_FIELDS) patch[`catalog.${key}.${f}`] = p[f] ?? (f === 'brand' ? '' : null);
-  patch[`catalog.${key}.lastUsed`] = Date.now();
   const isNew = !state.household?.catalog?.[key];
+  for (const f of CATALOG_FIELDS) {
+    if (f === 'location' && !isNew) continue; // "dónde se guarda" se elige en Productos
+    patch[`catalog.${key}.${f}`] = p[f] ?? (f === 'brand' ? '' : null);
+  }
+  patch[`catalog.${key}.lastUsed`] = Date.now();
   if (isNew) patch[`catalog.${key}.since`] = Date.now();
   if (use) patch[`catalog.${key}.uses`] = { __inc: 1 };
   else if (isNew) patch[`catalog.${key}.uses`] = 0;
@@ -879,6 +971,7 @@ async function movePhoto(fromKey, toKey) {
   try {
     const full = await be.get(state.hid, 'photos', fromKey);
     if (full?.d) be.set(state.hid, 'photos', toKey, { d: full.d, at: Date.now() });
+    removePhoto(fromKey);
   } catch { /* queda la miniatura */ }
 }
 
@@ -1308,7 +1401,9 @@ function renderSettings() {
     ]),
     listEditor('Categorías', 'categories', 'category'),
     listEditor('Ubicaciones', 'locations', 'location'),
-    catalogEditor(),
+    group('Productos', [
+      setting('Marca, foto y envase', 'Se editan en la pestaña Productos.', h('button', { class: 'btn', onclick: () => setTab('catalog') }, icon('tag', 16), 'Ir')),
+    ]),
     group('Apariencia', [
       setting('Tema', null, h('div', { class: 'segmented' },
         [['auto', 'Automático'], ['light', 'Claro'], ['dark', 'Oscuro']].map(([val, t]) => h('button', {
@@ -1355,25 +1450,6 @@ function listEditor(title, key, field) {
       },
       h('input', { name: 'n', placeholder: key === 'categories' ? 'Nueva categoría' : 'Nueva ubicación', autocomplete: 'off' }),
       h('button', { class: 'btn', type: 'submit' }, 'Agregar'))));
-}
-
-function catalogEditor() {
-  const items = catalog().sort((a, b) => a.name.localeCompare(b.name, 'es') || (b.uses || 0) - (a.uses || 0));
-  return h('section', { class: 'group' },
-    h('div', { class: 'group-title' }, h('span', {}, 'Productos recordados'), h('span', {}, String(items.length))),
-    h('div', { class: 'list-card' },
-      items.length
-        ? h('div', { class: 'pills' }, items.map((c) => h('span', { class: 'pill' },
-          c.brand ? `${c.name} · ${c.brand}` : c.name,
-          h('button', {
-            'aria-label': `Olvidar ${c.name}${c.brand ? ' ' + c.brand : ''}`,
-            onclick: () => {
-              const { key, ...data } = c;
-              forget(c);
-              toast(`Olvidado: ${c.name}`, 'Deshacer', () => be.patchHousehold(state.hid, { [`catalog.${key}`]: data }));
-            },
-          }, icon('x', 14)))))
-        : h('p', { class: 'hint', style: 'padding:12px 14px;margin:0' }, 'Cada producto que cargues queda recordado, con todas las marcas que compren.')));
 }
 
 function applySuggestedMins() {
@@ -1435,10 +1511,21 @@ function syncAlertRow() {
 }
 
 /**
- * Abre el formulario. opts.newLot: suma una tanda vacía de esa cantidad (al escanear algo que ya tienen).
- * El precio se pide al cargar un producto nuevo o al sumar una tanda.
+ * Abre la despensa de un producto. p = ítem de la despensa (editar) o null (agregar).
+ * Al agregar, prefill trae el producto (de Productos); sin producto se muestra el buscador.
+ * opts.newLot: suma una tanda vacía de esa cantidad (al escanear algo que ya tienen).
+ * opts.fresh: el producto recién se creó (puede no estar todavía en la lista).
+ * El precio se pide al cargar algo nuevo o al sumar una tanda.
  */
 function openEditor(p, prefill = {}, note = '', opts = {}) {
+  if (!p) {
+    const key = prefill.name ? catKey(prefill.name, prefill.brand) : null;
+    const inv = key && stockOf(key);
+    if (inv) return addMore(inv);
+    const known = key && state.household?.catalog?.[key];
+    if (!prefill.name || (!known && !opts.fresh)) return openPicker(prefill.name || '', note);
+    if (known) prefill = { ...fromCatalog({ key, ...known }), ...prefill };
+  }
   state.editing = p;
   const f = $('#edit-form');
   const s = S();
@@ -1449,47 +1536,136 @@ function openEditor(p, prefill = {}, note = '', opts = {}) {
     ...(p || {}), ...prefill,
   };
   fillSelect(f.elements.location, s.locations, v.location);
-  fillSelect(f.elements.category, s.categories, v.category);
-  fillSelect(f.elements.unit, Object.keys(UNITS), v.unit);
   for (const k of ['name', 'brand', 'quantity', 'unit', 'location', 'category', 'expiry', 'barcode', 'notes']) f.elements[k].value = v[k] ?? '';
   const alertOn = Number(v.minStock) > 0;
   f.elements.alertOn.checked = alertOn;
   f.elements.minStock.value = alertOn ? v.minStock : (s.minStockDefault || 1);
   syncAlertRow();
+  setPickMode(false);
 
   // Tandas: con más de una (o al sumar una nueva) se muestran una por una.
   const lots = p ? lotsOf(p) : [];
   if (opts.newLot) setLotMode([...lots, { q: opts.newLot, e: '' }]);
   else setLotMode(lots.length > 1 ? lots : null);
 
-  state.photoDraft = undefined;
   state.buying = !p || !!opts.newLot || !!opts.buying;
   $('#price-field').hidden = !state.buying;
   f.elements.price.value = '';
   updatePriceHint();
   renderMinHint();
-
-  const brands = [...new Set([...state.products, ...catalog()].map((x) => x.brand).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'es'));
-  $('#brand-list').replaceChildren(...brands.map((b) => h('option', { value: b })));
-  renderSuggest();
+  renderProdCard();
 
   renderOpenBox();
-  $('#edit-title').textContent = p ? 'Editar producto' : 'Nuevo producto';
+  $('#edit-title').textContent = p ? 'En la despensa' : 'Agregar a la despensa';
   $('#delete-btn').hidden = !p;
   $('#to-list-btn').hidden = !p;
   $('#edit-note').hidden = !note;
   $('#edit-note').textContent = note;
-  const last = p && lastPriced(catKey(p.name, p.brand));
+  const last = p && lastPriced(keyOf(p));
   const r = p && rateOf(p);
   $('#edit-meta').textContent = [
     r ? `Consumen ${fmtPer(r, p.unit)}` : null,
     last ? `Último precio: ${fmtMoney(last.price / last.qty)} por ${unitName(last.unit)} (${timeAgo(last.at)})` : null,
     p?.updatedBy ? `Última modificación: ${p.updatedBy}, ${timeAgo(p.updatedAt)}` : null,
   ].filter(Boolean).join(' · ');
-  $('#edit-dialog').showModal();
+  if (!$('#edit-dialog').open) $('#edit-dialog').showModal();
   f.scrollTop = 0;
-  if (!p && !v.name) f.elements.name.focus();
-  else if (opts.newLot) $$('#lots-rows input[type=date]').pop()?.focus();
+  if (opts.newLot) $$('#lots-rows input[type=date]').pop()?.focus();
+}
+
+/** Ya lo tienen: abre ese producto para sumar (una tanda nueva si tiene vencimiento). */
+function addMore(inv) {
+  if (inv.expiry) {
+    openEditor(inv, {}, 'Ya lo tenés: agregué una tanda nueva. Poné su vencimiento y guardá.', { newLot: step(inv.unit) });
+  } else {
+    openEditor(inv, { quantity: round(Number(inv.quantity) + step(inv.unit)) },
+      'Ya lo tenés: sumé uno a la cantidad. Revisá y guardá.', { buying: true });
+  }
+}
+
+/** Arriba del formulario: el producto (foto, marca, envase) con acceso a su ficha. */
+function renderProdCard() {
+  const f = $('#edit-form');
+  const p = { name: f.elements.name.value, brand: f.elements.brand.value };
+  const c = entryOf(p);
+  const unit = f.elements.unit.value;
+  $('#qty-label').textContent = `Cantidad (${unitName(unit)}${unit === 'u' || unit === 'l' ? 'es' : unit === 'pack' ? 's' : ''})`;
+  $('#prod-card').replaceChildren(
+    thumbEl(p, { onEmpty: () => editProductFromStock() }),
+    h('div', { class: 'info' },
+      h('b', {}, p.name),
+      h('small', {}, [p.brand, packLabel(c), f.elements.category.value].filter(Boolean).join(' · '))),
+    h('div', { class: 'stack-tight', style: 'justify-items:end' },
+      h('button', { type: 'button', class: 'link', onclick: editProductFromStock }, 'Editar producto'),
+      state.editing ? null : h('button', { type: 'button', class: 'link small', onclick: () => openPicker('') }, 'Cambiar')));
+}
+
+/** Abre la ficha del producto encima del formulario de la despensa. */
+function editProductFromStock() {
+  const f = $('#edit-form');
+  const key = catKey(f.elements.name.value, f.elements.brand.value);
+  const c = state.household?.catalog?.[key];
+  const base = c ? { key, ...c } : null;
+  openProductEditor(base, base ? {} : {
+    name: f.elements.name.value, brand: f.elements.brand.value, unit: f.elements.unit.value,
+    category: f.elements.category.value, barcode: f.elements.barcode.value, location: f.elements.location.value,
+  }, '', { fromStock: true });
+}
+
+/* ----- Elegir el producto al agregar ----- */
+function setPickMode(on) {
+  state.picking = on;
+  $('#pick-box').hidden = !on;
+  $('#stock-box').hidden = on;
+  $('#edit-foot').hidden = on;
+}
+
+function openPicker(q = '', note = '') {
+  state.editing = null;
+  setPickMode(true);
+  $('#edit-title').textContent = 'Agregar a la despensa';
+  $('#edit-note').hidden = !note;
+  $('#edit-note').textContent = note;
+  $('#pick-q').value = q;
+  renderPicker();
+  if (!$('#edit-dialog').open) $('#edit-dialog').showModal();
+  $('#pick-q').focus();
+}
+
+function renderPicker() {
+  const raw = $('#pick-q').value.trim();
+  const q = norm(raw);
+  const matches = catalog()
+    .filter((c) => !q || norm(c.name).includes(q) || norm(c.brand).includes(q) || (c.barcode || '').includes(q))
+    .sort((a, b) => (q ? Number(!norm(a.name).startsWith(q)) - Number(!norm(b.name).startsWith(q)) : 0) || byUsual(a, b))
+    .slice(0, 40);
+  const exact = matches.some((c) => norm(c.name) === q);
+  const rows = matches.map((c) => {
+    const inv = stockOf(c.key);
+    const t = thumbOf(c.name, c.brand);
+    return h('button', { type: 'button', class: 'row', onclick: () => pickProduct(c) },
+      h('span', { class: 'thumb' }, t ? h('img', { src: t, alt: '' }) : icon('image', 18)),
+      h('div', { class: 'row-main' },
+        h('div', { class: 'row-title' }, c.name),
+        h('div', { class: 'row-sub' }, [c.brand, packLabel(c)].filter(Boolean).join(' · ') || c.category || '')),
+      inv ? h('span', { class: 'have' }, isOut(inv) ? 'agotado' : `hay ${fmtNum(inv.quantity)} ${inv.unit}`) : null);
+  });
+  if (!exact) {
+    rows.push(h('button', {
+      type: 'button', class: 'row create',
+      onclick: () => { $('#edit-dialog').close(); openProductEditor(null, { name: raw }, '', { thenStock: true }); },
+    }, h('span', { class: 'thumb' }, icon('plus', 18)),
+    h('div', { class: 'row-main' },
+      h('div', { class: 'row-title' }, raw ? `Crear “${raw}”` : 'Crear un producto nuevo'),
+      h('div', { class: 'row-sub' }, 'Con marca, foto y envase'))));
+  }
+  $('#pick-list').replaceChildren(...rows);
+}
+
+function pickProduct(c) {
+  const inv = stockOf(c.key);
+  if (inv) return addMore(inv);
+  openEditor(null, fromCatalog(c), '', { fresh: true });
 }
 
 /* ----- Abierto ----- */
@@ -1637,7 +1813,7 @@ function renderMinHint() {
 
 /* ----- Foto en el formulario ----- */
 function renderPhotoEdit() {
-  const f = $('#edit-form');
+  const f = $('#product-form');
   const name = f.elements.name.value.trim();
   const brand = f.elements.brand.value.trim();
   const draft = state.photoDraft;
@@ -1671,68 +1847,12 @@ function applyPhotoDraft(key, oldKey) {
   state.photoDraft = undefined;
 }
 
-/** Sugerencias del formulario: productos recordados y marcas alternativas. */
-function renderSuggest() {
-  const f = $('#edit-form');
-  renderPhotoEdit();
-  const name = f.elements.name.value;
-  const q = norm(name);
-  const box = $('#name-suggest');
-  const byName = catalogByName();
-  let items = [];
-  let label = '';
-  if (!state.editing) {
-    if (!q) { items = byName.slice(0, 8); label = 'Lo de siempre'; }
-    else if (!byName.some((x) => norm(x.c.name) === q)) {
-      items = byName.filter((x) => norm(x.c.name).includes(q)).slice(0, 6);
-      label = 'Recordados';
-    }
-  }
-  box.hidden = !items.length;
-  box.replaceChildren(...(items.length ? [
-    h('div', { class: 'suggest-label' }, label),
-    h('div', { class: 'suggest-list' }, items.map(({ c, count }) => h('button', {
-      type: 'button', class: 'chip', onclick: () => applySuggestion(c),
-    }, thumbEl(c, { small: true }), c.name, c.brand ? h('small', {}, c.brand + (count > 1 ? ` +${count - 1}` : '')) : null))),
-  ] : []));
-
-  const bbox = $('#brand-suggest');
-  const variants = q ? variantsOf(name) : [];
-  const brand = norm(f.elements.brand.value);
-  const show = variants.length > 1 || (variants.length === 1 && norm(variants[0].brand) !== brand);
-  bbox.hidden = !show;
-  bbox.replaceChildren(...(show ? [
-    h('div', { class: 'suggest-label' }, variants.length > 1 ? 'Marcas que compran' : 'La de siempre'),
-    h('div', { class: 'suggest-list' }, variants.map((c, i) => h('button', {
-      type: 'button',
-      class: `chip${i === 0 ? ' usual' : ''}${norm(c.brand) === brand ? ' active' : ''}`,
-      onclick: () => {
-        if (!state.editing) return applySuggestion(c);
-        f.elements.brand.value = c.brand || '';
-        f.elements.barcode.value = c.barcode || '';
-        renderSuggest();
-      },
-    }, c.brand || 'Sin marca', i === 0 && variants.length > 1 ? h('small', {}, 'habitual') : null))),
-  ] : []));
-}
-
-function applySuggestion(c) {
-  const f = $('#edit-form');
-  const data = fromCatalog(c);
-  for (const k of ['name', 'brand', 'unit', 'location', 'category', 'barcode']) if (k in data || k === 'brand' || k === 'barcode') f.elements[k].value = data[k] ?? '';
-  const min = Number(c.minStock) || 0;
-  f.elements.alertOn.checked = min > 0;
-  if (min > 0) f.elements.minStock.value = min;
-  syncAlertRow();
-  renderSuggest();
-}
-
 function saveEditor(e) {
   e.preventDefault();
   const f = e.target;
   const val = (k) => f.elements[k].value;
   const name = val('name').trim();
-  if (!name) { f.elements.name.focus(); toast('Escribí el nombre del producto.'); return; }
+  if (!name) { openPicker(''); return; }
   const qty = Math.max(0, round(num(val('quantity'))));
   const lots = state.lotMode ? readLots() : (qty > 0 ? [{ q: qty, e: val('expiry') || null }] : []);
   const row = {
@@ -1755,7 +1875,6 @@ function saveEditor(e) {
   if (state.editing) {
     if (state.editing.open && row.quantity <= 0) row.open = null;
     be.update(state.hid, 'products', state.editing.id, row);
-    applyPhotoDraft(catKey(row.name, row.brand), catKey(state.editing.name, state.editing.brand));
     remember(row, bought > 0);
     if (bought > 0) recordPurchase(row, bought, price);
     close();
@@ -1771,7 +1890,6 @@ function saveEditor(e) {
     const merged = row.lots.reduce((acc, l) => addLot(acc, l.q, l.e), lotsOf(dup));
     const patch = lotsPatch(merged);
     saveProduct(dup.id, patch);
-    applyPhotoDraft(catKey(dup.name, dup.brand));
     remember(dup);
     recordPurchase(dup, row.quantity, price);
     close();
@@ -1780,7 +1898,6 @@ function saveEditor(e) {
   }
 
   be.add(state.hid, 'products', { ...row, createdAt: Date.now() });
-  applyPhotoDraft(catKey(row.name, row.brand));
   remember(row);
   recordPurchase(row, row.quantity, price);
   close();
@@ -1809,29 +1926,189 @@ function addEditingToList() {
 }
 
 /* =========================================================================
+   Ficha del producto (Productos)
+   ========================================================================= */
+const PACKS = ['Botella', 'Caja', 'Bolsa', 'Lata', 'Frasco', 'Paquete', 'Sachet', 'Pote', 'Bandeja', 'Doypack', 'Rollo', 'Unidad suelta'];
+
+/** c = producto de la lista (con su key) o null para uno nuevo. opts: thenStock, fromStock. */
+function openProductEditor(c, prefill = {}, note = '', opts = {}) {
+  state.prodKey = c?.key || null;
+  state.prodOpts = opts;
+  state.photoDraft = undefined;
+  const f = $('#product-form');
+  const s = S();
+  const v = {
+    name: '', brand: '', pack: '', size: '', barcode: '', notes: '', unit: 'u', location: s.locations[0],
+    category: s.categories.includes('Otros') ? 'Otros' : s.categories[0],
+    ...(c || {}), ...prefill,
+  };
+  fillSelect(f.elements.category, s.categories, v.category);
+  fillSelect(f.elements.location, s.locations, v.location);
+  fillSelect(f.elements.unit, Object.keys(UNITS), v.unit);
+  [...f.elements.unit.options].forEach((o) => { o.textContent = unitName(o.value) === o.value ? o.value : `${unitName(o.value)} (${o.value})`; });
+  for (const k of ['name', 'brand', 'pack', 'size', 'barcode', 'notes', 'unit', 'location', 'category']) f.elements[k].value = v[k] ?? '';
+
+  const brands = [...new Set([...state.products, ...catalog()].map((x) => x.brand).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'es'));
+  $('#brand-list').replaceChildren(...brands.map((b) => h('option', { value: b })));
+  const packs = [...new Set([...PACKS, ...catalog().map((x) => x.pack).filter(Boolean)])];
+  $('#pack-list').replaceChildren(...packs.map((b) => h('option', { value: b })));
+
+  $('#product-title').textContent = c ? 'Producto' : 'Nuevo producto';
+  $('#product-note').hidden = !note;
+  $('#product-note').textContent = note;
+  $('#product-delete').hidden = !c;
+  const inv = c && stockOf(c.key);
+  const stockBtn = $('#product-stock');
+  stockBtn.hidden = !c || opts.fromStock;
+  stockBtn.replaceChildren(icon('box', 18), inv && !isOut(inv) ? 'Ver stock' : 'Despensa');
+  $('#product-save').textContent = opts.thenStock ? 'Siguiente' : 'Guardar';
+  $('#product-meta').textContent = [
+    inv ? (isOut(inv) ? 'En la despensa: agotado' : `En la despensa: ${fmtNum(inv.quantity)} ${inv.unit}`) : c ? 'No está en la despensa' : null,
+    c?.uses ? `Comprado ${c.uses} ${c.uses === 1 ? 'vez' : 'veces'}` : null,
+  ].filter(Boolean).join(' · ');
+  syncProductForm();
+  if (!$('#product-dialog').open) $('#product-dialog').showModal();
+  f.scrollTop = 0;
+  if (!c && !v.name) f.elements.name.focus();
+}
+
+/** Completa campos vacíos (al escanear): no pisa lo que ya escribieron. */
+function fillProductForm(info, onlyEmpty) {
+  const f = $('#product-form');
+  for (const k of ['name', 'brand', 'size', 'barcode']) {
+    if (info[k] && (!onlyEmpty || !f.elements[k].value.trim())) f.elements[k].value = info[k];
+  }
+  if (info.category && S().categories.includes(info.category)) f.elements.category.value = info.category;
+  syncProductForm();
+}
+
+function syncProductForm() {
+  const f = $('#product-form');
+  renderPhotoEdit();
+  const key = catKey(f.elements.name.value.trim(), f.elements.brand.value.trim());
+  const clash = f.elements.name.value.trim() && key !== state.prodKey && state.household?.catalog?.[key];
+  const hint = $('#brand-hint');
+  hint.hidden = !clash;
+  hint.className = 'hint up';
+  hint.textContent = clash ? 'Ya hay un producto con ese nombre y esa marca.' : '';
+}
+
+function submitProduct(e) {
+  e.preventDefault();
+  const f = e.target;
+  const val = (k) => f.elements[k].value.trim();
+  const name = val('name');
+  if (!name) { f.elements.name.focus(); toast('Escribí el nombre del producto.'); return; }
+  const data = {
+    name, brand: val('brand'), pack: val('pack'), size: val('size'),
+    category: f.elements.category.value, unit: f.elements.unit.value, location: f.elements.location.value,
+    barcode: val('barcode') || null, notes: val('notes'),
+  };
+  const oldKey = state.prodKey;
+  const key = catKey(name, data.brand);
+  const cat = state.household?.catalog || {};
+  if (key !== oldKey && cat[key]) {
+    toast('Ya hay un producto con ese nombre y esa marca.');
+    return;
+  }
+  const now = Date.now();
+  const patch = {};
+  if (!oldKey) {
+    patch[`catalog.${key}`] = { ...data, minStock: S().minStockDefault, uses: 0, since: now, lastUsed: now };
+  } else if (oldKey === key) {
+    for (const [k, v] of Object.entries(data)) patch[`catalog.${key}.${k}`] = v;
+  } else {
+    patch[`catalog.${oldKey}`] = { __del: true };
+    patch[`catalog.${key}`] = { ...cat[oldKey], ...data };
+  }
+  be.patchHousehold(state.hid, patch);
+  applyPhotoDraft(key, oldKey);
+
+  // Lo que está en la despensa toma los datos nuevos del producto.
+  const fields = { name: data.name, brand: data.brand, category: data.category, unit: data.unit, barcode: data.barcode, notes: data.notes };
+  if (oldKey) {
+    const inv = stockOf(oldKey);
+    if (inv) saveProduct(inv.id, fields);
+    if (oldKey !== key) {
+      state.purchases.filter((x) => x.key === oldKey)
+        .forEach((x) => be.update(state.hid, 'purchases', x.id, { name: data.name, brand: data.brand, key }));
+      if (inv) state.shopping.filter((x) => x.productId === inv.id)
+        .forEach((x) => be.update(state.hid, 'shopping', x.id, { name: data.name }));
+    }
+  }
+
+  const opts = state.prodOpts || {};
+  $('#product-dialog').close();
+  // Si se abrió desde la despensa, se actualiza ese formulario sin perder lo que estaban cargando.
+  const ef = $('#edit-form');
+  if ($('#edit-dialog').open && !state.picking && (!oldKey || catKey(ef.elements.name.value, ef.elements.brand.value) === oldKey)) {
+    for (const k of ['name', 'brand', 'category', 'unit', 'barcode', 'notes']) ef.elements[k].value = fields[k] ?? '';
+    if (state.editing) state.editing = { ...state.editing, ...fields };
+    syncAlertRow();
+    if (state.lotMode) syncLotsLegend();
+    renderProdCard();
+  }
+  if (opts.thenStock) {
+    openEditor(null, { ...data, minStock: Number(cat[oldKey]?.minStock ?? S().minStockDefault) }, '', { fresh: true });
+  } else {
+    toast(oldKey ? 'Producto guardado' : `Producto creado: ${name}`);
+  }
+}
+
+function deleteProduct() {
+  const key = state.prodKey;
+  const c = state.household?.catalog?.[key];
+  if (!c) return;
+  const inv = stockOf(key);
+  const label = `${c.name}${c.brand ? ` ${c.brand}` : ''}`;
+  if (!confirm(inv
+    ? `“${label}” está en la despensa (${fmtNum(inv.quantity)} ${inv.unit}).\n\n¿Eliminarlo de Productos y de la despensa?`
+    : `¿Eliminar “${label}” de tus productos?`)) return;
+  forget({ key });
+  if (inv) be.remove(state.hid, 'products', inv.id);
+  $('#product-dialog').close();
+  if ($('#edit-dialog').open && inv && state.editing?.id === inv.id) $('#edit-dialog').close();
+  toast(`Eliminado: ${c.name}`, 'Deshacer', () => {
+    be.patchHousehold(state.hid, { [`catalog.${key}`]: c });
+    if (inv) { const { id, ...data } = inv; be.set(state.hid, 'products', id, data); }
+  });
+}
+
+function productToStock() {
+  const key = state.prodKey;
+  const c = state.household?.catalog?.[key];
+  if (!c) return;
+  $('#product-dialog').close();
+  pickProduct({ key, ...c });
+}
+
+/* =========================================================================
    Código de barras
    ========================================================================= */
+/** Escanear desde la despensa: si ya lo tienen suma, si lo conocen lo agrega, si no crea el producto. */
 async function scanAndHandle() {
   const code = await scan();
   if (!code) return;
   const existing = state.products.find((p) => p.barcode === code);
-  if (existing) {
-    if (existing.expiry) {
-      openEditor(existing, {}, 'Ya lo tenías: agregué una tanda nueva. Poné su vencimiento y guardá.', { newLot: step(existing.unit) });
-    } else {
-      openEditor(existing, { quantity: round(Number(existing.quantity) + step(existing.unit)) },
-        'Ya lo tenías: sumé uno a la cantidad. Revisá y guardá.', { buying: true });
-    }
-    return;
-  }
+  if (existing) return addMore(existing);
   const known = catalogByBarcode(code);
-  if (known) {
-    openEditor(null, fromCatalog(known), 'Lo reconocí de compras anteriores. Revisá cantidad y vencimiento.');
-    return;
-  }
+  if (known) return pickProduct(known);
   toast('Buscando el producto…');
   const info = await lookupBarcode(code);
-  openEditor(null, { barcode: code, ...(info || {}) }, info ? '' : 'No lo encontré en la base pública: completá los datos.');
+  openProductEditor(null, { barcode: code, ...(info || {}) },
+    info ? 'Producto nuevo: revisá los datos y seguí para cargarlo en la despensa.' : 'No lo encontré en la base pública: completá los datos.',
+    { thenStock: true });
+}
+
+/** Escanear desde Productos: abre la ficha (o crea una nueva). */
+async function scanForCatalog() {
+  const code = await scan();
+  if (!code) return;
+  const known = catalogByBarcode(code);
+  if (known) return openProductEditor(known);
+  toast('Buscando el producto…');
+  const info = await lookupBarcode(code);
+  openProductEditor(null, { barcode: code, ...(info || {}) }, info ? '' : 'No lo encontré en la base pública: completá los datos.');
 }
 
 const CATEGORY_HINTS = [
@@ -1854,13 +2131,13 @@ async function lookupBarcode(code) {
     if (!r.ok) return null;
     const { status, product } = await r.json();
     if (status !== 1 || !product) return null;
-    let name = (product.product_name_es || product.product_name || '').trim();
+    const name = (product.product_name_es || product.product_name || '').trim();
     if (!name) return null;
     const brand = (product.brands || '').split(',')[0].trim();
-    if (product.quantity && !norm(name).includes(norm(product.quantity))) name += ` ${product.quantity}`;
+    const size = (product.quantity || '').trim();
     const tags = (product.categories_tags || []).join(' ');
     const category = CATEGORY_HINTS.find(([re, cat]) => re.test(tags) && S().categories.includes(cat))?.[1];
-    return { name, brand, ...(category ? { category } : {}) };
+    return { name, brand, ...(size ? { size } : {}), ...(category ? { category } : {}) };
   } catch {
     return null;
   }

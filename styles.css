@@ -60,7 +60,7 @@ input, select {
   border: 1px solid var(--line); background: var(--surface); font-size: 16px;
 }
 input:focus, select:focus { outline: 2px solid var(--accent); outline-offset: -1px; border-color: transparent; }
-label.field { display: grid; gap: 5px; font-size: 12.5px; color: var(--muted); letter-spacing: .01em; }
+label.field, div.field { display: grid; gap: 5px; font-size: 12.5px; color: var(--muted); letter-spacing: .01em; }
 .hint { font-size: 12.5px; color: var(--muted); margin: 0; }
 
 .btn {
@@ -312,6 +312,7 @@ fieldset.box legend { font-size: 12.5px; color: var(--muted); padding: 0 6px; }
 .note { margin: 0; padding: 9px 12px; border-radius: 8px; background: var(--warn-soft); color: var(--warn); font-size: 13.5px; }
 .meta { font-size: 12.5px; color: var(--faint); margin: 0; }
 .sheet-foot { display: flex; gap: 8px; align-items: center; }
+.sheet-foot .btn { white-space: nowrap; }
 .sheet-foot .primary { margin-left: auto; min-width: 140px; }
 
 /* Escáner */
@@ -332,3 +333,21 @@ fieldset.box legend { font-size: 12.5px; color: var(--muted); padding: 0 6px; }
   width: max-content; max-width: calc(100vw - 32px); box-shadow: 0 6px 20px rgba(0,0,0,.18);
 }
 .toast button { background: none; border: 0; color: var(--bg); font-weight: 700; text-decoration: underline; padding: 0; }
+
+/* Ficha del producto dentro de la despensa */
+.prod-card { display: flex; align-items: center; gap: 12px; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface-2); }
+.prod-card .info { flex: 1; min-width: 0; }
+.prod-card .info b { display: block; font-size: 16px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.prod-card .info small { display: block; color: var(--muted); font-size: 13px; }
+.prod-card .link { font-size: 13.5px; flex: none; }
+
+/* Elegir producto al agregar */
+.pick-list { max-height: 46dvh; overflow-y: auto; }
+.pick-list .row { width: 100%; border: 0; background: none; text-align: left; color: var(--text); }
+.pick-list .row + .row { border-top: 1px solid var(--line); }
+.pick-list .row.create .row-title { color: var(--accent); }
+.pick-list .have { font-size: 12.5px; color: var(--muted); flex: none; }
+
+/* Productos */
+.row .stock { font-size: 13px; color: var(--muted); flex: none; text-align: right; }
+.row .stock b { display: block; color: var(--text); font-size: 14px; }

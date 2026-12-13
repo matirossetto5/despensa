@@ -1,6 +1,6 @@
 // Service worker: permite instalar la app y abrirla sin conexión.
 // Los datos los maneja Firestore (con su propia copia local); acá solo se guarda la app en sí.
-const CACHE = 'despensa-v9';
+const CACHE = 'despensa-v10';
 const SHELL = [
   './', './index.html', './styles.css', './app.js', './config.js', './icons.js',
   './firebase-data.js', './manifest.webmanifest', './icons/icon-192.png', './icons/icon-512.png',

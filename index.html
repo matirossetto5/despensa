@@ -87,22 +87,112 @@
     <main id="view" class="view"></main>
 
     <nav class="bottomnav" aria-label="Secciones">
-      <button data-tab="inventory" class="active"><i data-icon="box" data-size="22"></i>Inventario</button>
-      <button data-tab="shopping"><i data-icon="cart" data-size="22"></i>Compras<b id="shop-count" class="badge" hidden></b></button>
+      <button data-tab="inventory" class="active"><i data-icon="box" data-size="22"></i>Despensa</button>
+      <button data-tab="catalog"><i data-icon="tag" data-size="22"></i>Productos</button>
       <button class="add" id="nav-add"><i data-icon="plus" data-size="24"></i>Agregar</button>
-      <button id="nav-scan"><i data-icon="scan" data-size="22"></i>Escanear</button>
+      <button data-tab="shopping"><i data-icon="cart" data-size="22"></i>Compras<b id="shop-count" class="badge" hidden></b></button>
       <button data-tab="settings"><i data-icon="sliders" data-size="22"></i>Ajustes</button>
     </nav>
   </div>
 
-  <!-- Alta / edición de producto -->
+  <!-- Despensa: cargar o editar el stock de un producto -->
   <dialog id="edit-dialog">
     <form id="edit-form" class="sheet" novalidate>
       <div class="sheet-head">
-        <h2 id="edit-title">Nuevo producto</h2>
+        <h2 id="edit-title">Agregar a la despensa</h2>
         <button type="button" class="icon-btn" data-close aria-label="Cerrar"><i data-icon="x"></i></button>
       </div>
       <p id="edit-note" class="note" hidden></p>
+
+      <!-- Paso 1 (solo al agregar): elegir el producto -->
+      <div id="pick-box" class="stack-tight" hidden>
+        <div class="field">
+          <span>¿Qué producto?</span>
+          <div class="inline">
+            <input id="pick-q" type="search" autocomplete="off" placeholder="Buscar en tus productos" aria-label="Buscar producto">
+            <button type="button" class="btn" id="pick-scan" aria-label="Escanear código"><i data-icon="scan" data-size="18"></i></button>
+          </div>
+        </div>
+        <div id="pick-list" class="list-card pick-list"></div>
+      </div>
+
+      <!-- Paso 2: el stock -->
+      <div id="stock-box" class="stack">
+        <div class="prod-card" id="prod-card"></div>
+        <!-- Datos del producto (se editan en Productos) -->
+        <input type="hidden" name="name"><input type="hidden" name="brand"><input type="hidden" name="unit">
+        <input type="hidden" name="category"><input type="hidden" name="barcode"><input type="hidden" name="notes">
+
+        <div class="grid2">
+          <div class="field" id="qty-field">
+            <span id="qty-label">Cantidad</span>
+            <div class="stepper">
+              <button type="button" data-step="-1" aria-label="Restar"><i data-icon="minus" data-size="16"></i></button>
+              <input name="quantity" type="number" inputmode="decimal" min="0" step="any" aria-labelledby="qty-label">
+              <button type="button" data-step="1" aria-label="Sumar"><i data-icon="plus" data-size="16"></i></button>
+            </div>
+          </div>
+          <label class="field">Ubicación<select name="location"></select></label>
+        </div>
+
+        <div class="open-box" id="open-box" hidden>
+          <span id="open-text"></span>
+          <button type="button" class="btn" id="open-btn"><span id="open-btn-text">Lo abrí</span></button>
+          <button type="button" class="link small" id="unopen-btn" hidden>Ya no está abierto</button>
+        </div>
+
+        <div id="expiry-block" class="stack-tight">
+          <label class="field">Vencimiento
+            <input name="expiry" type="date">
+          </label>
+          <div class="quick-dates" id="quick-dates">
+            <button type="button" data-days="7">+1 semana</button>
+            <button type="button" data-days="30">+1 mes</button>
+            <button type="button" data-days="90">+3 meses</button>
+            <button type="button" data-days="180">+6 meses</button>
+            <button type="button" data-days="365">+1 año</button>
+            <button type="button" data-days="">Sin fecha</button>
+          </div>
+          <button type="button" class="link small" id="split-btn">Tengo otra tanda con otra fecha</button>
+        </div>
+
+        <fieldset class="box" id="lots-box" hidden>
+          <legend id="lots-legend">Tandas</legend>
+          <p class="hint">Cada tanda con su cantidad y su vencimiento. Al restar, se usa primero la que vence antes.</p>
+          <div id="lots-rows" class="lots"></div>
+          <button type="button" class="link small" id="lot-add">+ Agregar tanda</button>
+        </fieldset>
+
+        <label class="field" id="price-field">Precio pagado (opcional)
+          <input name="price" type="number" inputmode="decimal" min="0" step="any" placeholder="Total, en pesos">
+        </label>
+        <p class="hint" id="price-hint" hidden></p>
+
+        <fieldset class="box">
+          <legend>Alerta de stock</legend>
+          <label class="switch">Avisar cuando quede poco<input type="checkbox" name="alertOn"></label>
+          <div class="min-row" id="min-row">Avisar si quedan menos de <input name="minStock" aria-label="Stock mínimo" type="number" inputmode="decimal" min="0" step="any"> <span id="min-unit">u</span></div>
+          <div class="min-hint" id="min-hint" hidden></div>
+        </fieldset>
+        <p class="meta" id="edit-meta"></p>
+      </div>
+
+      <div class="sheet-foot" id="edit-foot">
+        <button type="button" class="btn ghost danger" id="delete-btn" aria-label="Sacar de la despensa" hidden><i data-icon="trash" data-size="18"></i></button>
+        <button type="button" class="btn" id="to-list-btn" hidden><i data-icon="cart" data-size="18"></i> A compras</button>
+        <button type="submit" class="btn primary">Guardar</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Productos: ficha del producto (marca, foto, envase…) -->
+  <dialog id="product-dialog">
+    <form id="product-form" class="sheet" novalidate>
+      <div class="sheet-head">
+        <h2 id="product-title">Nuevo producto</h2>
+        <button type="button" class="icon-btn" data-close aria-label="Cerrar"><i data-icon="x"></i></button>
+      </div>
+      <p id="product-note" class="note" hidden></p>
 
       <div class="photo-edit">
         <button type="button" class="photo-box" id="photo-preview" aria-label="Ver foto" hidden><img alt=""></button>
@@ -114,82 +204,37 @@
         </div>
       </div>
 
-      <label class="field">Producto
-        <div class="inline">
-          <input name="name" required autocomplete="off" placeholder="Ej: Leche entera">
-          <button type="button" class="btn" id="scan-into-form" aria-label="Escanear código"><i data-icon="scan" data-size="18"></i></button>
-        </div>
-      </label>
-      <div id="name-suggest" class="suggest" hidden></div>
+      <label class="field">Nombre<input name="name" required autocomplete="off" placeholder="Ej: Leche entera"></label>
       <label class="field">Marca<input name="brand" autocomplete="off" placeholder="Opcional" list="brand-list"></label>
       <datalist id="brand-list"></datalist>
-      <div id="brand-suggest" class="suggest" hidden></div>
+      <p class="hint" id="brand-hint" hidden></p>
 
       <div class="grid2">
-        <label class="field" id="qty-field">Cantidad
-          <div class="stepper">
-            <button type="button" data-step="-1" aria-label="Restar"><i data-icon="minus" data-size="16"></i></button>
-            <input name="quantity" type="number" inputmode="decimal" min="0" step="any">
-            <button type="button" data-step="1" aria-label="Sumar"><i data-icon="plus" data-size="16"></i></button>
-          </div>
-        </label>
-        <label class="field">Unidad<select name="unit"></select></label>
+        <label class="field">Envase<input name="pack" autocomplete="off" placeholder="Ej: Caja" list="pack-list"></label>
+        <label class="field">Contenido<input name="size" autocomplete="off" placeholder="Ej: 1 l, 500 g"></label>
       </div>
+      <datalist id="pack-list"></datalist>
+
       <div class="grid2">
-        <label class="field">Ubicación<select name="location"></select></label>
         <label class="field">Categoría<select name="category"></select></label>
+        <label class="field">Se cuenta en<select name="unit"></select></label>
       </div>
+      <label class="field">Dónde se guarda<select name="location"></select></label>
 
-      <div class="open-box" id="open-box" hidden>
-        <span id="open-text"></span>
-        <button type="button" class="btn" id="open-btn"><span id="open-btn-text">Lo abrí</span></button>
-        <button type="button" class="link small" id="unopen-btn" hidden>Ya no está abierto</button>
-      </div>
-
-      <div id="expiry-block" class="stack-tight">
-        <label class="field">Vencimiento
-          <input name="expiry" type="date">
-        </label>
-        <div class="quick-dates" id="quick-dates">
-          <button type="button" data-days="7">+1 semana</button>
-          <button type="button" data-days="30">+1 mes</button>
-          <button type="button" data-days="90">+3 meses</button>
-          <button type="button" data-days="180">+6 meses</button>
-          <button type="button" data-days="365">+1 año</button>
-          <button type="button" data-days="">Sin fecha</button>
+      <div class="field">
+        <span>Código de barras</span>
+        <div class="inline">
+          <input name="barcode" inputmode="numeric" autocomplete="off" placeholder="Opcional" aria-label="Código de barras">
+          <button type="button" class="btn" id="product-scan" aria-label="Escanear código"><i data-icon="scan" data-size="18"></i></button>
         </div>
-        <button type="button" class="link small" id="split-btn">Tengo otra tanda con otra fecha</button>
       </div>
-
-      <fieldset class="box" id="lots-box" hidden>
-        <legend id="lots-legend">Tandas</legend>
-        <p class="hint">Cada tanda con su cantidad y su vencimiento. Al restar, se usa primero la que vence antes.</p>
-        <div id="lots-rows" class="lots"></div>
-        <button type="button" class="link small" id="lot-add">+ Agregar tanda</button>
-      </fieldset>
-
-      <label class="field" id="price-field">Precio pagado (opcional)
-        <input name="price" type="number" inputmode="decimal" min="0" step="any" placeholder="Total, en pesos">
-      </label>
-      <p class="hint" id="price-hint" hidden></p>
-
-      <fieldset class="box">
-        <legend>Alerta de stock</legend>
-        <label class="switch">Avisar cuando quede poco<input type="checkbox" name="alertOn"></label>
-        <div class="min-row" id="min-row">Avisar si quedan menos de <input name="minStock" aria-label="Stock mínimo" type="number" inputmode="decimal" min="0" step="any"> <span id="min-unit">u</span></div>
-        <div class="min-hint" id="min-hint" hidden></div>
-      </fieldset>
-
-      <div class="grid2">
-        <label class="field">Código de barras<input name="barcode" inputmode="numeric" autocomplete="off" placeholder="Opcional"></label>
-        <label class="field">Notas<input name="notes" autocomplete="off" placeholder="Opcional"></label>
-      </div>
-      <p class="meta" id="edit-meta"></p>
+      <label class="field">Notas<input name="notes" autocomplete="off" placeholder="Opcional"></label>
+      <p class="meta" id="product-meta"></p>
 
       <div class="sheet-foot">
-        <button type="button" class="btn ghost danger" id="delete-btn" aria-label="Eliminar producto" hidden><i data-icon="trash" data-size="18"></i></button>
-        <button type="button" class="btn" id="to-list-btn" hidden><i data-icon="cart" data-size="18"></i> A compras</button>
-        <button type="submit" class="btn primary">Guardar</button>
+        <button type="button" class="btn ghost danger" id="product-delete" aria-label="Eliminar producto" hidden><i data-icon="trash" data-size="18"></i></button>
+        <button type="button" class="btn" id="product-stock" hidden></button>
+        <button type="submit" class="btn primary" id="product-save">Guardar</button>
       </div>
     </form>
   </dialog>
@@ -226,13 +271,14 @@
       </div>
       <p class="meta" id="buy-sub"></p>
       <div class="grid2">
-        <label class="field">Cantidad comprada
+        <div class="field">
+          <span id="buy-qty-label">Cantidad comprada</span>
           <div class="stepper">
             <button type="button" data-bstep="-1" aria-label="Restar"><i data-icon="minus" data-size="16"></i></button>
-            <input name="quantity" type="number" inputmode="decimal" min="0" step="any">
+            <input name="quantity" type="number" inputmode="decimal" min="0" step="any" aria-labelledby="buy-qty-label">
             <button type="button" data-bstep="1" aria-label="Sumar"><i data-icon="plus" data-size="16"></i></button>
           </div>
-        </label>
+        </div>
         <label class="field">Precio pagado
           <input name="price" type="number" inputmode="decimal" min="0" step="any" placeholder="Opcional">
         </label>
