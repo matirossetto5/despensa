@@ -1,0 +1,21 @@
+# Netlify publica la app sola cada vez que hay cambios en la rama main de GitHub.
+# Arma la carpeta "publicar" solo con los archivos de la app (igual que publicar.ps1).
+[build]
+  publish = "publicar"
+  command = "rm -rf publicar && mkdir -p publicar/icons && cp index.html styles.css app.js config.js icons.js firebase-data.js demo.js sw.js manifest.webmanifest publicar/ && cp icons/*.png publicar/icons/"
+
+# Que los celulares siempre busquen la última versión del código.
+[[headers]]
+  for = "/*.js"
+  [headers.values]
+    Cache-Control = "no-cache"
+
+[[headers]]
+  for = "/index.html"
+  [headers.values]
+    Cache-Control = "no-cache"
+
+[[headers]]
+  for = "/"
+  [headers.values]
+    Cache-Control = "no-cache"
