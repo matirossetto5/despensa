@@ -20,6 +20,7 @@ function seed() {
     ['Detergente', 'Magistral', 'Limpieza', 'Lavadero', 0, 'u', 1, null, 'Ana', 12],
     ['Jabón en polvo', 'Ala', 'Limpieza', 'Lavadero', 1, 'kg', 1, null, 'Vos', 40],
     ['Papel higiénico', 'Higienol', 'Higiene', 'Baño', 8, 'u', 4, null, 'Ana', 20],
+    ['Lentejas', '', 'Almacén', 'Alacena', 1.5, 'kg', 0.5, null, 'Vos', 60],
   ].forEach(([name, brand, category, location, quantity, unit, minStock, expiry, by, h], i) => {
     products['p' + i] = {
       name, brand, category, location, quantity, unit, minStock, expiry,
@@ -65,7 +66,7 @@ function seed() {
     'Leche larga vida': ['Caja', '1 l'], 'Yerba mate': ['Paquete', '1 kg'], 'Aceite de girasol': ['Botella', '1,5 l'],
     'Fideos tirabuzón': ['Paquete', '500 g'], 'Atún al natural': ['Lata', '170 g'], 'Galletitas de agua': ['Paquete', '3 x 100 g'],
     'Arvejas congeladas': ['Bolsa', '500 g'], 'Detergente': ['Botella', '750 ml'], 'Jabón en polvo': ['Caja', '800 g'],
-    'Papel higiénico': ['Paquete', '4 rollos de 30 m'],
+    'Papel higiénico': ['Paquete', '4 rollos de 30 m'], 'Lentejas': ['Granel', ''],
   };
   for (const p of Object.values(products)) {
     const [pack, size] = packs[p.name] || ['', ''];
