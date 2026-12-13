@@ -1,0 +1,40 @@
+# Publica la app en Firebase cada vez que hay cambios en main (lo mismo que publicar.ps1).
+# Necesita el secreto FIREBASE_SERVICE_ACCOUNT (la clave JSON de una cuenta de servicio de Firebase).
+name: Publicar en Firebase
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: publicar
+  cancel-in-progress: true
+
+jobs:
+  publicar:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Armar la carpeta publicar
+        run: |
+          rm -rf publicar
+          mkdir -p publicar/icons
+          cp index.html styles.css app.js config.js icons.js firebase-data.js demo.js sw.js manifest.webmanifest publicar/
+          cp icons/*.png publicar/icons/
+
+      - name: Clave de Firebase
+        env:
+          CLAVE: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+        run: |
+          if [ -z "$CLAVE" ]; then echo "::error::Falta el secreto FIREBASE_SERVICE_ACCOUNT"; exit 1; fi
+          printf '%s' "$CLAVE" > "$RUNNER_TEMP/clave.json"
+          echo "GOOGLE_APPLICATION_CREDENTIALS=$RUNNER_TEMP/clave.json" >> "$GITHUB_ENV"
+
+      - name: Publicar
+        run: npx -y firebase-tools@latest deploy --only "hosting,firestore:rules" --project despensa-88af6 --non-interactive
