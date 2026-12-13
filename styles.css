@@ -248,6 +248,9 @@ a.btn { text-decoration: none; color: var(--text); }
 
 /* Lista de compras */
 .quick-add { display: flex; gap: 8px; margin: 4px 0 6px; }
+.shop-suggest { margin: 0 0 14px; max-height: 52dvh; }
+.shop-suggest .in-list, .shop-suggest .have { flex: none; }
+.shop-suggest .have { color: var(--accent); display: grid; place-items: center; }
 .checkbox {
   width: 24px; height: 24px; flex: none; border-radius: 50%; border: 1.5px solid var(--faint);
   background: transparent; display: grid; place-items: center; color: transparent; padding: 0;
