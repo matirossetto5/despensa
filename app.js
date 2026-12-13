@@ -416,8 +416,8 @@ async function leaveHousehold() {
   const code = `${state.hid.slice(0, 4)}-${state.hid.slice(4)}`;
   const alone = (state.household?.members || []).length <= 1;
   const msg = alone
-    ? `¿Salir de “${state.household?.name || 'esta despensa'}”?\n\nSos la única persona: los datos no se borran, pero solo se puede volver a entrar con el código ${code}. Anotalo antes de salir.`
-    : `¿Salir de “${state.household?.name || 'esta despensa'}”?\n\nLos demás la siguen usando. Para volver vas a necesitar el código ${code}.`;
+    ? `¿Dejar “${state.household?.name || 'esta despensa'}”?\n\nSos la única persona: los datos no se borran, pero solo se puede volver a entrar con el código ${code}. Anotalo antes de salir.`
+    : `¿Dejar “${state.household?.name || 'esta despensa'}”?\n\nLos demás la siguen usando. Para volver vas a necesitar el código ${code}.`;
   if (!confirm(msg)) return;
   try {
     await be.leaveHousehold(state.user, state.hid);
@@ -729,10 +729,10 @@ function productRow(p) {
 
   const lots = lotsOf(p);
   const dated = lots.filter((l) => l.e);
-  const where = state.sort === 'location' ? p.category : p.location;
+  const where = state.sort === 'location' || state.loc ? null : p.location;
   const dl = daysLeft(p);
   const sub = [
-    [p.brand, isBulk(p) ? 'a granel' : entryOf(p)?.size].filter(Boolean).join(' '), where,
+    [p.brand, isBulk(p) ? 'A granel' : entryOf(p)?.size].filter(Boolean).join(' '), where,
     isOpen(p) && p.open.loc ? `abierto en ${p.open.loc}` : null,
     p.expiry && d > warnDays ? `vence ${fmtDate(p.expiry)}` : null,
     dated.length > 1 ? `${lots.length} tandas` : null,
@@ -941,7 +941,7 @@ function familyRows(f) {
     const repeat = i > 0 && norm(f[i - 1].brand) === norm(c.brand);
     return h('div', { class: `row variant${repeat ? ' same-brand' : ''}` },
       h('button', { class: 'row-main', 'aria-label': `Editar ${[c.name, c.brand, packLabel(c)].filter(Boolean).join(' ')}`, onclick: () => openProductEditor(c) },
-        h('div', { class: 'row-title' }, c.brand || (isBulkPack(c.pack) ? 'A granel' : 'Sin marca')),
+        h('div', { class: 'row-title' }, c.brand || 'Sin marca'),
         h('div', { class: 'row-sub' }, packLabel(c) || 'Sin envase cargado'),
         issues.length ? h('div', { class: 'row-tags' }, issues.map((t) => h('span', { class: 'tag warn' }, t))) : null),
       stockCell(c));
@@ -1146,7 +1146,7 @@ const stockOf = (key) => state.products.find((p) => keyOf(p) === key);
 const isBulkPack = (pack) => /^\s*(a\s+)?granel\s*$/i.test(pack || '');
 const isBulk = (p) => isBulkPack(entryOf(p)?.pack);
 /** "Caja de 1 l", "500 g", "Botella"… */
-const packLabel = (c) => (!c ? '' : c.pack && c.size ? `${c.pack} de ${c.size}` : c.pack || c.size || '');
+const packLabel = (c) => (!c ? '' : isBulkPack(c.pack) ? 'A granel' : c.pack && c.size ? `${c.pack} de ${c.size}` : c.pack || c.size || '');
 /** La presentación (envase + contenido) normalizada para comparar. */
 const presOf = (c) => norm(packLabel(c)).replace(/\s+/g, ' ');
 
@@ -1267,10 +1267,18 @@ function thumbEl(p, { small = false, onEmpty } = {}) {
   const t = thumbOf(p.name, p.brand, p.key || keyOf(p));
   if (small) return t ? h('span', { class: 'thumb sm' }, h('img', { src: t, alt: '' })) : null;
   return h('button', {
-    class: 'thumb', type: 'button',
+    class: t ? 'thumb' : `thumb noimg tone-${toneOf(p)}`, type: 'button',
     'aria-label': t ? `Ver foto de ${p.name}` : `Agregar foto a ${p.name}`,
     onclick: () => (t ? openPhoto(p) : onEmpty?.()),
-  }, t ? h('img', { src: t, alt: '', loading: 'lazy' }) : icon('image', 18));
+  }, t ? h('img', { src: t, alt: '', loading: 'lazy' }) : h('span', { class: 'initial', 'aria-hidden': 'true' }, initialOf(p.name)));
+}
+
+/** Sin foto: la inicial del producto, con un color suave según la categoría. */
+const initialOf = (name) => (name || '?').trim().charAt(0).toUpperCase();
+function toneOf(p) {
+  const cat = p.category || entryOf(p)?.category || '';
+  const i = S().categories.indexOf(cat);
+  return i < 0 ? 0 : (i % 6) + 1;
 }
 
 /** Achica la imagen en el celular antes de guardarla. square: recorta al centro. */
@@ -1419,7 +1427,7 @@ function renderShopping() {
   const names = [...new Set([...catalogByName().map((x) => x.c.name), ...state.products.map((p) => p.name)])];
   $('#entry-list').replaceChildren(...names.map((n) => h('option', { value: n })));
 
-  const auto = shoppingAuto().sort((a, b) => a.category.localeCompare(b.category, 'es') || a.name.localeCompare(b.name, 'es'));
+  const auto = shoppingAuto().sort((a, b) => (a.category || '').localeCompare(b.category || '', 'es') || a.name.localeCompare(b.name, 'es'));
   const manual = [...state.shopping].sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
   const list = $('#shop-list');
 
@@ -1441,7 +1449,7 @@ function renderShopping() {
       thumbEl(p, { onEmpty: () => openEditor(p) }),
       h('button', { class: 'row-main', onclick: () => openEditor(p) },
         h('div', { class: 'row-title' }, p.name),
-        h('div', { class: 'row-sub' }, [p.brand, `hay ${fmtNum(p.quantity)} ${p.unit}`, `llevar ${fmtNum(toBuy(p))} ${p.unit}`].filter(Boolean).join(' · '))),
+        h('div', { class: 'row-sub' }, [`Llevar ${fmtNum(toBuy(p))} ${p.unit}`, `hay ${fmtNum(p.quantity)}`, p.brand].filter(Boolean).join(' · '))),
       h('button', { class: 'btn', onclick: () => openBuy(p, { qty: toBuy(p) }) }, icon('check', 16), 'Compré'))), String(auto.length)));
   }
   if (soon.length) {
@@ -1449,7 +1457,7 @@ function renderShopping() {
       thumbEl(p, { onEmpty: () => openEditor(p) }),
       h('button', { class: 'row-main', onclick: () => openEditor(p) },
         h('div', { class: 'row-title' }, p.name),
-        h('div', { class: 'row-sub' }, [p.brand, `hay ${fmtNum(p.quantity)} ${p.unit}`, `alcanza ~${daysLeft(p)} d`].filter(Boolean).join(' · '))),
+        h('div', { class: 'row-sub' }, [`Alcanza ~${daysLeft(p)} d`, `hay ${fmtNum(p.quantity)} ${p.unit}`, p.brand].filter(Boolean).join(' · '))),
       h('button', {
         class: 'btn', 'aria-label': `Agregar ${p.name} a la lista`,
         onclick: () => be.add(state.hid, 'shopping', {
@@ -1501,6 +1509,8 @@ function checkItem(s, prod) {
 const fmtMoney = (n) => Number(n).toLocaleString('es-AR', { style: 'currency', currency: 'ARS', maximumFractionDigits: 0 });
 const UNIT_NAMES = { u: 'unidad', pack: 'paquete', kg: 'kg', g: 'g', l: 'litro', ml: 'ml' };
 const unitName = (u) => UNIT_NAMES[u] || u;
+const UNIT_PLURALS = { u: 'unidades', pack: 'paquetes', l: 'litros' };
+const unitPlural = (u) => UNIT_PLURALS[u] || unitName(u);
 const monthOf = (ts) => toISO(new Date(ts)).slice(0, 7);
 const shiftMonth = (ym, n) => { const [y, m] = ym.split('-').map(Number); const d = new Date(y, m - 1 + n, 1); return toISO(d).slice(0, 7); };
 const monthName = (ym) => {
@@ -1727,8 +1737,8 @@ function renderSettings() {
         h('div', { class: 'inline', style: 'align-items:center;width:100%' },
           h('input', { type: 'text', name: 'code', class: 'code', placeholder: 'ABCD-EFGH', autocapitalize: 'characters', autocomplete: 'off', style: 'flex:1;min-width:0;font-size:15px', required: true }),
           h('button', { class: 'btn', type: 'submit' }, 'Unirme'))),
-      setting('Salir de esta despensa', 'Dejás de verla. Podés volver con el código.',
-        h('button', { class: 'btn', onclick: leaveHousehold }, icon('logout', 16), 'Salir')),
+      setting('Dejar esta despensa', 'Dejás de verla. Podés volver con el código.',
+        h('button', { class: 'btn', onclick: leaveHousehold }, 'Dejar')),
     ]),
     group('Alertas', [
       setting('Stock mínimo por defecto', 'Se propone al cargar un producto nuevo. Cada producto puede tener el suyo.',
@@ -1748,9 +1758,6 @@ function renderSettings() {
     ]),
     listEditor('Categorías', 'categories', 'category'),
     listEditor('Ubicaciones', 'locations', 'location'),
-    group('Productos', [
-      setting('Marca, foto y envase', 'Se editan en la pestaña Productos.', h('button', { class: 'btn', onclick: () => setTab('catalog') }, icon('tag', 16), 'Ir')),
-    ]),
     group('Apariencia', [
       setting('Tema', null, h('div', { class: 'segmented' },
         [['auto', 'Automático'], ['light', 'Claro'], ['dark', 'Oscuro']].map(([val, t]) => h('button', {
@@ -1759,7 +1766,7 @@ function renderSettings() {
         }, t)))),
     ]),
     group('Cuenta', [
-      setting(state.user.name, state.user.email, h('button', { class: 'btn', onclick: () => be.signOut() }, icon('logout', 16), 'Salir')),
+      setting(state.user.name, state.user.email, h('button', { class: 'btn', onclick: () => be.signOut() }, icon('logout', 16), 'Cerrar sesión')),
       setting('Exportar inventario', 'Planilla para Excel o Google Sheets.', h('button', { class: 'btn', onclick: exportCSV }, icon('download', 16), 'Exportar')),
     ]),
     h('p', { class: 'footnote' }, be.demo ? 'Modo demo: los datos quedan solo en este navegador.' : 'Despensa'),
@@ -1768,7 +1775,11 @@ function renderSettings() {
 
 function listEditor(title, key, field) {
   const items = S()[key];
-  const used = (name) => state.products.filter((p) => p[field] === name).length;
+  // En uso: en la despensa o en alguna ficha de Productos (si no, quedarían sin categoría/ubicación).
+  const used = (name) => new Set([
+    ...state.products.filter((p) => p[field] === name).map((p) => keyOf(p)),
+    ...catalog().filter((c) => c[field] === name).map((c) => c.key),
+  ]).size;
   return h('section', { class: 'group' },
     h('div', { class: 'group-title' }, h('span', {}, title)),
     h('div', { class: 'list-card' },
@@ -1827,7 +1838,7 @@ function applyTheme() {
 }
 
 function exportCSV() {
-  const cols = [['name', 'Producto'], ['brand', 'Marca'], ['quantity', 'Cantidad'], ['unit', 'Unidad'], ['location', 'Ubicación'],
+  const cols = [['name', 'Producto'], ['brand', 'Marca'], ['pack', 'Envase'], ['quantity', 'Cantidad'], ['unit', 'Unidad'], ['location', 'Ubicación'],
     ['category', 'Categoría'], ['expiry', 'Vencimiento'], ['minStock', 'Stock mínimo'], ['open', 'Abierto'], ['notes', 'Notas']];
   const cell = (v) => {
     let s = v == null ? '' : String(v);
@@ -1836,7 +1847,8 @@ function exportCSV() {
   };
   const rows = [...state.products].sort((a, b) => a.name.localeCompare(b.name, 'es')).map((p) => cols.map(([k]) =>
     cell(k === 'quantity' || k === 'minStock' ? String(p[k] ?? '').replace('.', ',') : k === 'expiry' && p.expiry ? fmtDate(p.expiry)
-      : k === 'open' ? (isOpen(p) ? [fmtDate(p.open.at), p.open.loc].filter(Boolean).join(' en ') : '') : p[k])).join(';'));
+      : k === 'open' ? (isOpen(p) ? [fmtDate(p.open.at), p.open.loc].filter(Boolean).join(' en ') : '')
+      : k === 'pack' ? packLabel(entryOf(p)) : p[k])).join(';'));
   const csv = '﻿' + [cols.map((c) => c[1]).join(';'), ...rows].join('\r\n');
   const a = h('a', { href: URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' })), download: `despensa-${toISO(new Date())}.csv` });
   a.click();
@@ -1936,7 +1948,7 @@ function renderProdCard() {
   const p = { name: f.elements.name.value, brand: f.elements.brand.value, ckey: f.elements.ckey.value };
   const c = entryOf(p);
   const unit = f.elements.unit.value;
-  $('#qty-label').textContent = `Cantidad (${unitName(unit)}${unit === 'u' || unit === 'l' ? 'es' : unit === 'pack' ? 's' : ''})`;
+  $('#qty-label').textContent = `Cantidad (${unitPlural(unit)})`;
   $('#prod-card').replaceChildren(
     thumbEl(p, { onEmpty: () => editProductFromStock() }),
     h('div', { class: 'info' },
@@ -1994,14 +2006,15 @@ function renderPicker() {
     const inv = stockOf(c.key);
     const t = thumbOf(c.name, c.brand);
     return h('button', { type: 'button', class: 'row', onclick: () => pickProduct(c) },
-      h('span', { class: 'thumb' }, t ? h('img', { src: t, alt: '' }) : icon('image', 18)),
+      t ? h('span', { class: 'thumb' }, h('img', { src: t, alt: '' }))
+        : h('span', { class: `thumb noimg tone-${toneOf(c)}` }, h('span', { class: 'initial' }, initialOf(c.name))),
       h('div', { class: 'row-main' },
         h('div', { class: 'row-title' }, c.name),
         h('div', { class: 'row-sub' }, [c.brand, packLabel(c)].filter(Boolean).join(' · ') || c.category || '')),
       inv ? h('span', { class: 'have' }, isOut(inv) ? 'agotado' : `hay ${fmtNum(inv.quantity)} ${inv.unit}`) : null);
   });
   if (!exact) {
-    rows.push(h('button', {
+    rows[raw ? 'push' : 'unshift'](h('button', {
       type: 'button', class: 'row create',
       onclick: () => { $('#edit-dialog').close(); openProductEditor(null, { name: raw }, '', { thenStock: true }); },
     }, h('span', { class: 'thumb' }, icon('plus', 18)),
@@ -2312,7 +2325,7 @@ function openProductEditor(c, prefill = {}, note = '', opts = {}) {
   const inv = c && stockOf(c.key);
   const stockBtn = $('#product-stock');
   stockBtn.hidden = !c || opts.fromStock;
-  stockBtn.replaceChildren(icon('box', 18), inv && !isOut(inv) ? 'Ver stock' : 'Despensa');
+  stockBtn.replaceChildren(icon('box', 18), inv && !isOut(inv) ? 'Ver en despensa' : 'A la despensa');
   $('#product-save').textContent = opts.thenStock ? 'Siguiente' : 'Guardar';
   $('#product-meta').textContent = [
     inv ? (isOut(inv) ? 'En la despensa: agotado' : `En la despensa: ${fmtNum(inv.quantity)} ${inv.unit}`) : c ? 'No está en la despensa' : null,

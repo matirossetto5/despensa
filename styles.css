@@ -181,6 +181,22 @@ a.btn { text-decoration: none; color: var(--text); }
 /* Fotos de productos */
 .thumb { flex: none; width: 44px; height: 44px; border-radius: 8px; overflow: hidden; border: 1px solid var(--line); background: var(--surface-2); display: grid; place-items: center; color: var(--faint); padding: 0; }
 .thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+/* Sin foto: inicial con un tono suave por categoría */
+.thumb.noimg { border-color: transparent; background: var(--tone-bg); color: var(--tone-fg); }
+.thumb .initial { font-family: var(--serif); font-size: 19px; font-weight: 600; line-height: 1; }
+.tone-0 { --tone-bg: var(--surface-2); --tone-fg: var(--muted); }
+.tone-1 { --tone-bg: #efe6d6; --tone-fg: #7a5a26; }
+.tone-2 { --tone-bg: #e2ebe4; --tone-fg: #3e5a47; }
+.tone-3 { --tone-bg: #f1e2dc; --tone-fg: #8a4a3a; }
+.tone-4 { --tone-bg: #e1e8ef; --tone-fg: #3f5a73; }
+.tone-5 { --tone-bg: #ebe4ef; --tone-fg: #65507a; }
+.tone-6 { --tone-bg: #eceadb; --tone-fg: #5f5c2e; }
+:root[data-theme="dark"] .tone-1 { --tone-bg: #2e2619; --tone-fg: #d9b57a; }
+:root[data-theme="dark"] .tone-2 { --tone-bg: #1f2a22; --tone-fg: #8fb39a; }
+:root[data-theme="dark"] .tone-3 { --tone-bg: #2f1f1a; --tone-fg: #e0a08f; }
+:root[data-theme="dark"] .tone-4 { --tone-bg: #1b2530; --tone-fg: #93b2cf; }
+:root[data-theme="dark"] .tone-5 { --tone-bg: #262030; --tone-fg: #b9a3cf; }
+:root[data-theme="dark"] .tone-6 { --tone-bg: #27261a; --tone-fg: #c9c48a; }
 .thumb.sm { width: 22px; height: 22px; border-radius: 4px; border: 0; display: inline-block; vertical-align: middle; margin: -3px 6px -3px -4px; }
 .photo-edit { display: flex; align-items: center; gap: 12px; }
 .photo-box { width: 88px; height: 88px; border-radius: 10px; overflow: hidden; border: 1px solid var(--line); padding: 0; background: var(--surface-2); flex: none; }
