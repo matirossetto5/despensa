@@ -1603,13 +1603,18 @@ function shoppingAuto() {
 function renderShopping() {
   ensureView('shopping', () => [
     h('form', { class: 'quick-add', onsubmit: quickAdd },
-      h('input', { name: 'entry', placeholder: 'Agregar algo a la lista…', autocomplete: 'off', list: 'entry-list', 'aria-label': 'Agregar a la lista' }),
+      h('label', { class: 'search' }, icon('search', 18),
+        h('input', {
+          type: 'search', name: 'entry', placeholder: 'Buscar un producto o escribir algo…', autocomplete: 'off', enterkeyhint: 'done',
+          'aria-label': 'Buscar un producto para agregar a la lista', 'aria-controls': 'shop-suggest',
+          oninput: renderShopSuggest,
+          onkeydown: (e) => { if (e.key === 'Escape') { e.target.value = ''; renderShopSuggest(); } },
+        })),
       h('button', { class: 'btn primary', type: 'submit', 'aria-label': 'Agregar' }, icon('plus', 18))),
-    h('datalist', { id: 'entry-list' }),
+    h('div', { id: 'shop-suggest', class: 'list-card pick-list shop-suggest', hidden: true }),
     h('div', { id: 'shop-list' }),
   ]);
-  const names = [...new Set([...catalogByName().map((x) => x.c.name), ...state.products.map((p) => p.name)])];
-  $('#entry-list').replaceChildren(...names.map((n) => h('option', { value: n })));
+  renderShopSuggest();
 
   const auto = shoppingAuto().sort((a, b) => (a.category || '').localeCompare(b.category || '', 'es') || a.name.localeCompare(b.name, 'es'));
   const manual = [...state.shopping].sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
@@ -1652,7 +1657,7 @@ function renderShopping() {
   if (manual.length) {
     sections.push(group('Agregados a mano', manual.map((s) => {
       const prod = s.productId && state.products.find((p) => p.id === s.productId);
-      const sub = [prod ? 'del inventario' : null, s.addedBy ? `${s.addedBy}, ${timeAgo(s.createdAt)}` : null].filter(Boolean).join(' · ');
+      const sub = [s.brand, prod ? 'del inventario' : null, s.addedBy ? `${s.addedBy}, ${timeAgo(s.createdAt)}` : null].filter(Boolean).join(' · ');
       return h('div', { class: 'row' },
         h('button', { class: 'checkbox', 'aria-label': `Marcar ${s.name} como comprado`, onclick: () => checkItem(s, prod) }, icon('check', 14)),
         thumbOf(prod?.name || s.name, prod?.brand) ? thumbEl(prod || { name: s.name }) : null,
@@ -1664,25 +1669,109 @@ function renderShopping() {
   list.replaceChildren(...sections);
 }
 
+/** Productos del listado (uno por nombre) que coinciden con lo buscado, por nombre o por marca. */
+function shopMatches(q) {
+  const groups = new Map();
+  for (const c of catalog()) {
+    const n = norm(c.name);
+    if (!groups.has(n)) groups.set(n, []);
+    groups.get(n).push(c);
+  }
+  for (const p of state.products) {
+    const n = norm(p.name);
+    if (!groups.has(n)) groups.set(n, [{ name: p.name, brand: p.brand, unit: p.unit, category: p.category }]);
+  }
+  return [...groups.entries()]
+    .map(([n, list]) => {
+      list.sort(byUsual);
+      const brandHit = !n.includes(q) && list.find((c) => norm(c.brand).includes(q));
+      return { n, list, c: brandHit || list[0], byBrand: !!brandHit, total: list.reduce((t, c) => t + (c.uses || 0), 0) };
+    })
+    .filter((x) => x.n.includes(q) || x.byBrand)
+    .sort((a, b) => Number(!a.n.startsWith(q)) - Number(!b.n.startsWith(q)) || Number(a.byBrand) - Number(b.byBrand)
+      || b.total - a.total || a.n.localeCompare(b.n, 'es'))
+    .slice(0, 8);
+}
+
+/** El producto de la despensa con ese nombre (el que tiene stock primero). */
+const stockByName = (name) => {
+  const n = norm(name);
+  return state.products.filter((p) => norm(p.name) === n).sort((a, b) => Number(isOut(a)) - Number(isOut(b)))[0];
+};
+
+/** Ya está para comprar: agregado a mano, o en "Para reponer". */
+function onShopping(name) {
+  const n = norm(name);
+  return state.shopping.some((s) => norm(s.name) === n)
+    || state.products.some((p) => norm(p.name) === n && isLow(p));
+}
+
+/** Sugerencias debajo del buscador de Compras. */
+function renderShopSuggest() {
+  const box = $('#shop-suggest');
+  const input = $('#view .quick-add input');
+  if (!box || !input) return;
+  const raw = input.value.trim();
+  const q = norm(raw);
+  box.hidden = !q;
+  if (!q) { box.replaceChildren(); return; }
+  const matches = shopMatches(q);
+  const rows = matches.map(({ c, list, byBrand }) => {
+    const inv = stockByName(c.name);
+    const already = onShopping(c.name);
+    const t = thumbOf(c.name, c.brand);
+    const brands = byBrand ? c.brand : list.length > 1 ? `${list.length} marcas` : c.brand;
+    const have = inv ? (isOut(inv) ? 'agotado' : `hay ${fmtNum(inv.quantity)} ${inv.unit}`) : null;
+    return h('button', {
+      type: 'button', class: 'row', 'aria-label': already ? `${c.name}: ya está en la lista` : `Agregar ${c.name} a la lista`,
+      onclick: () => addToShopping(c.name, byBrand ? c : null),
+    },
+    t ? h('span', { class: 'thumb' }, h('img', { src: t, alt: '' }))
+      : h('span', { class: `thumb noimg art tone-${toneOf(c)}` }, artFace(c.name, c.category)),
+    h('div', { class: 'row-main' },
+      h('div', { class: 'row-title' }, c.name),
+      h('div', { class: 'row-sub' }, [brands, have].filter(Boolean).join(' · ') || c.category || '')),
+    already ? h('span', { class: 'in-list' }, icon('check', 14), 'En la lista') : h('span', { class: 'have' }, icon('plus', 18)));
+  });
+  if (!matches.some((x) => x.n === q)) {
+    rows.push(h('button', { type: 'button', class: 'row create', onclick: () => addToShopping(raw) },
+      h('span', { class: 'thumb' }, icon('plus', 18)),
+      h('div', { class: 'row-main' },
+        h('div', { class: 'row-title' }, `Agregar “${raw}”`),
+        h('div', { class: 'row-sub' }, matches.length ? 'Tal cual lo escribiste' : 'No está en tus productos'))));
+  }
+  box.replaceChildren(...rows);
+}
+
 function quickAdd(e) {
   e.preventDefault();
-  const input = e.target.elements.entry;
-  const name = input.value.trim();
+  const name = e.target.elements.entry.value.trim();
   if (!name) return;
-  input.value = '';
-  const prod = state.products.find((p) => norm(p.name) === norm(name));
-  if (prod && state.shopping.some((s) => s.productId === prod.id)) return toast('Ya está en la lista.');
-  const known = !prod && variantsOf(name)[0];
+  // Si lo escrito es justo un producto (o hay una sola coincidencia), se usa ese.
+  const matches = shopMatches(norm(name));
+  const pick = matches.find((x) => x.n === norm(name)) || (matches.length === 1 ? matches[0] : null);
+  addToShopping(pick ? pick.c.name : name, pick?.byBrand ? pick.c : null);
+}
+
+/** Suma algo a la lista: si es de la despensa queda enlazado (y se sugiere cuánto comprar). brand: la marca buscada. */
+function addToShopping(name, variant = null) {
+  const input = $('#view .quick-add input');
+  if (input) { input.value = ''; renderShopSuggest(); input.focus(); }
+  const prod = stockByName(name);
+  if (onShopping(name)) return toast(`${prod?.name || name} ya está en la lista.`);
+  const known = variant || variantsOf(name)[0];
   be.add(state.hid, 'shopping', {
     name: prod?.name || known?.name || name, quantity: prod ? toBuy(prod) : 1, unit: prod?.unit || known?.unit || 'u',
     productId: prod?.id || null, addedBy: state.user.name, createdAt: Date.now(),
+    ...(variant?.brand ? { brand: variant.brand } : {}),
   });
 }
 
 function checkItem(s, prod) {
   if (prod) return openBuy(prod, { qty: Number(s.quantity) || step(prod.unit), item: s });
   be.remove(state.hid, 'shopping', s.id);
-  const known = variantsOf(s.name)[0];
+  const vs = variantsOf(s.name);
+  const known = vs.find((c) => s.brand && norm(c.brand) === norm(s.brand)) || vs[0];
   toast(`Comprado: ${s.name}`, 'Cargar al inventario', () => openEditor(null, { ...(known ? fromCatalog(known) : { name: s.name }), quantity: s.quantity || 1 }));
 }
 
@@ -1859,7 +1948,7 @@ function renderSpend() {
 function shareList() {
   const lines = [
     ...shoppingAuto().map((p) => `• ${p.name}${p.brand ? ` (${p.brand})` : ''}: ${fmtNum(toBuy(p))} ${p.unit}`),
-    ...state.shopping.map((s) => `• ${s.name}${Number(s.quantity) > 1 ? `: ${fmtNum(s.quantity)} ${s.unit}` : ''}`),
+    ...state.shopping.map((s) => `• ${s.name}${s.brand ? ` (${s.brand})` : ''}${Number(s.quantity) > 1 ? `: ${fmtNum(s.quantity)} ${s.unit}` : ''}`),
   ];
   if (!lines.length) return toast('La lista está vacía.');
   const text = `Lista de compras\n${lines.join('\n')}`;
