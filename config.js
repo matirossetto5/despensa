@@ -15,7 +15,7 @@ export const DEFAULT_SETTINGS = {
   minStockDefault: 1,   // stock mínimo que se propone al cargar un producto nuevo
   expiryWarnDays: 7,    // días de anticipación para avisar vencimientos
   categories: ['Almacén', 'Lácteos', 'Carnes', 'Frutas y verduras', 'Congelados', 'Conservas', 'Bebidas', 'Snacks y dulces', 'Limpieza', 'Higiene', 'Otros'],
-  locations: ['Despensa', 'Alacena', 'Freezer', 'Lavadero', 'Baño'],
+  locations: ['Despensa', 'Alacena', 'Heladera', 'Freezer', 'Lavadero', 'Baño'],
 };
 
 // Unidades y cuánto suman/restan los botones − / + en cada una.

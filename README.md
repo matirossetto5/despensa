@@ -17,6 +17,12 @@ Inventario compartido de la despensa para usar en pareja. Es una web app instala
 - Fecha con atajos: +1 semana, +1 mes, +3 meses, +6 meses, +1 año.
 - Los productos marcan "Vence en 3 d", "Vence hoy" o "Vencido". Los días de anticipación se configuran en Ajustes.
 
+**Productos abiertos**
+- En el producto, **Abrí uno** (o **Lo abrí**) lo marca como abierto con la fecha y pregunta dónde lo guardás (ej: la heladera). La app recuerda esa ubicación para la próxima vez.
+- Si hay varias unidades, solo la abierta cambia de lugar ("abierto en Heladera"); si es un solo envase o se mide en kg/l, se mueve el producto entero y vuelve a su lugar cuando se termina.
+- En la lista aparece "Abierto hace 3 d" y hay un filtro **Abiertos**. El vencimiento no cambia.
+- Al restar una unidad (o al terminarse) deja de figurar como abierto.
+
 **Alertas de stock**
 - Cada producto tiene su propia alerta: un interruptor y "Avisar si quedan menos de N".
 - En Ajustes se define el **stock mínimo por defecto** para productos nuevos. Hay un botón para aplicarlo a todos los que no tienen alerta.

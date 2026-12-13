@@ -91,6 +91,23 @@ const isOut = (p) => Number(p.quantity) <= 0;
 const isLow = (p) => Number(p.minStock) > 0 && Number(p.quantity) < Number(p.minStock);
 const isExpired = (p) => { const d = daysUntil(p.expiry); return d != null && d < 0 && !isOut(p); };
 const isSoon = (p) => { const d = daysUntil(p.expiry); return d != null && d >= 0 && d <= S().expiryWarnDays && !isOut(p); };
+
+/* Productos abiertos: p.open = { at: 'AAAA-MM-DD', loc, from } o null.
+   loc: dónde quedó la unidad abierta si es distinto de p.location (varias unidades, abrieron una).
+   from: dónde estaba el producto antes de moverlo entero al abrirlo (vuelve ahí cuando se termina). */
+const isOpen = (p) => !!p.open?.at && !isOut(p);
+const countable = (unit) => unit === 'u' || unit === 'pack';
+function openedAgo(p) {
+  const d = -daysUntil(p.open.at);
+  return d <= 0 ? 'hoy' : d === 1 ? 'ayer' : `hace ${d} d`;
+}
+/** Al consumir: se cierra el abierto si se terminó todo o si se usó una unidad entera. */
+function closeOpenPatch(p, newQty, used) {
+  if (!p.open) return {};
+  if (newQty <= 0) return { open: null, ...(p.open.from ? { location: p.open.from } : {}) };
+  if (used && countable(p.unit)) return { open: null };
+  return {};
+}
 /** Redondea hacia arriba al paso de la unidad (ej: de a 0,5 kg). */
 const ceilStep = (n, unit) => round(Math.ceil(round(n / step(unit))) * step(unit));
 /** Cuánto comprar: llevar el stock al doble del mínimo, o a dos semanas de consumo si ya lo conocemos. */
@@ -459,6 +476,15 @@ function bindStatic() {
     $$('#lots-rows input[type=date]').pop()?.focus();
   });
 
+  // Abierto
+  $('#open-btn').addEventListener('click', () => state.editing && openOpen(state.editing));
+  $('#unopen-btn').addEventListener('click', unopenEditing);
+  const od = $('#open-dialog');
+  od.querySelector('[data-close]').addEventListener('click', () => od.close());
+  od.addEventListener('click', (e) => { if (e.target === od) od.close(); });
+  $('#open-form').elements.loc.addEventListener('change', syncOpenHint);
+  $('#open-form').addEventListener('submit', submitOpen);
+
   // Registrar compra
   const bd = $('#buy-dialog');
   const bf = $('#buy-form');
@@ -620,7 +646,13 @@ function renderInventory() {
   $('#inv-chips').replaceChildren(
     h('button', { class: `chip${!state.loc ? ' active' : ''}`, onclick: () => { state.loc = ''; renderInventory(); } }, 'Todas'),
     ...locs.map((l) => h('button', { class: `chip${state.loc === l ? ' active' : ''}`, onclick: () => { state.loc = state.loc === l ? '' : l; renderInventory(); } },
-      l, ' ', h('span', { class: 'muted' }, state.products.filter((p) => p.location === l).length))));
+      l, ' ', h('span', { class: 'muted' }, state.products.filter((p) => atLoc(p, l)).length))));
+  const nOpen = state.products.filter(isOpen).length;
+  if (nOpen || state.status === 'open') {
+    $('#inv-chips').append(h('span', { class: 'chip-sep' }),
+      h('button', { class: `chip${state.status === 'open' ? ' active' : ''}`, onclick: () => { state.status = state.status === 'open' ? 'all' : 'open'; renderInventory(); } },
+        'Abiertos ', h('span', { class: 'muted' }, nOpen)));
+  }
 
   const list = $('#inv-list');
   if (!state.loaded) { list.replaceChildren(h('div', { class: 'empty' }, h('p', {}, 'Cargando…'))); return; }
@@ -649,12 +681,16 @@ function clearFilters() {
   renderInventory();
 }
 
+/** Está en esa ubicación (o tiene ahí la unidad abierta). */
+const atLoc = (p, l) => p.location === l || (isOpen(p) && p.open.loc === l);
+
 function filterProducts() {
   const q = norm(state.q);
   return state.products.filter((p) =>
     (!q || norm(p.name).includes(q) || norm(p.brand).includes(q) || (p.barcode || '').includes(q)) &&
-    (!state.loc || p.location === state.loc) &&
+    (!state.loc || atLoc(p, state.loc)) &&
     (state.status === 'all' ||
+      (state.status === 'open' && isOpen(p)) ||
       (state.status === 'expired' && isExpired(p)) ||
       (state.status === 'soon' && isSoon(p)) ||
       (state.status === 'low' && isLow(p))));
@@ -688,6 +724,7 @@ function productRow(p) {
     else if (d === 0) tags.push(['danger', 'Vence hoy']);
     else if (d <= warnDays) tags.push(['warn', d === 1 ? 'Vence mañana' : `Vence en ${d} d`]);
   }
+  if (isOpen(p)) tags.push(['open', `Abierto ${openedAgo(p)}`]);
   if (isOut(p)) tags.push(['neutral', 'Agotado']);
   else if (isLow(p)) tags.push(['warn', 'Queda poco']);
   else if (runsOutSoon(p)) { const dl = daysLeft(p); tags.push(['warn', dl <= 1 ? 'Se acaba mañana' : `Se acaba en ~${dl} d`]); }
@@ -698,6 +735,7 @@ function productRow(p) {
   const dl = daysLeft(p);
   const sub = [
     p.brand, where,
+    isOpen(p) && p.open.loc ? `abierto en ${p.open.loc}` : null,
     p.expiry && d > warnDays ? `vence ${fmtDate(p.expiry)}` : null,
     dated.length > 1 ? `${lots.length} tandas` : null,
     dl != null && dl > 5 ? `alcanza ~${dl} d` : null,
@@ -889,7 +927,10 @@ function seedCatalog() {
 }
 
 /** Lo necesario para deshacer un cambio de stock. */
-const stockSnapshot = (p) => ({ quantity: Number(p.quantity) || 0, expiry: p.expiry || null, lots: lotsOf(p), useLog: p.useLog || [] });
+const stockSnapshot = (p) => ({
+  quantity: Number(p.quantity) || 0, expiry: p.expiry || null, lots: lotsOf(p), useLog: p.useLog || [],
+  open: p.open || null, location: p.location,
+});
 
 function changeQty(p, dir) {
   const before = stockSnapshot(p);
@@ -898,6 +939,7 @@ function changeQty(p, dir) {
   let patch;
   if (dir < 0) {
     patch = { ...lotsPatch(consumeLots(before.lots, amount)), useLog: [...before.useLog, [Date.now(), amount]].slice(-40) };
+    Object.assign(patch, closeOpenPatch(p, patch.quantity, true));
   } else {
     // Lo sumado con + va a la tanda más nueva (la de vencimiento más lejano).
     const last = before.lots[before.lots.length - 1];
@@ -912,6 +954,8 @@ function changeQty(p, dir) {
     toast(`${p.name}: queda poco, pasó a compras`, 'Deshacer', undo);
   } else if (dir < 0 && before.lots.length > 1 && before.expiry && after.expiry !== before.expiry) {
     toast(`${p.name}: se terminó la tanda que vencía ${fmtDate(before.expiry)}`);
+  } else if (dir < 0 && p.open && patch.open === null) {
+    toast(`${p.name}: se terminó el que estaba abierto`, 'Deshacer', undo);
   }
 }
 
@@ -1361,14 +1405,15 @@ function applyTheme() {
 
 function exportCSV() {
   const cols = [['name', 'Producto'], ['brand', 'Marca'], ['quantity', 'Cantidad'], ['unit', 'Unidad'], ['location', 'Ubicación'],
-    ['category', 'Categoría'], ['expiry', 'Vencimiento'], ['minStock', 'Stock mínimo'], ['barcode', 'Código'], ['notes', 'Notas']];
+    ['category', 'Categoría'], ['expiry', 'Vencimiento'], ['minStock', 'Stock mínimo'], ['open', 'Abierto'], ['barcode', 'Código'], ['notes', 'Notas']];
   const cell = (v) => {
     let s = v == null ? '' : String(v);
     if (/^[=+\-@]/.test(s)) s = `'${s}`; // evita que Excel lo interprete como fórmula
     return /[;"\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
   };
   const rows = [...state.products].sort((a, b) => a.name.localeCompare(b.name, 'es')).map((p) => cols.map(([k]) =>
-    cell(k === 'quantity' || k === 'minStock' ? String(p[k] ?? '').replace('.', ',') : k === 'expiry' && p.expiry ? fmtDate(p.expiry) : p[k])).join(';'));
+    cell(k === 'quantity' || k === 'minStock' ? String(p[k] ?? '').replace('.', ',') : k === 'expiry' && p.expiry ? fmtDate(p.expiry)
+      : k === 'open' ? (isOpen(p) ? [fmtDate(p.open.at), p.open.loc].filter(Boolean).join(' en ') : '') : p[k])).join(';'));
   const csv = '﻿' + [cols.map((c) => c[1]).join(';'), ...rows].join('\r\n');
   const a = h('a', { href: URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' })), download: `despensa-${toISO(new Date())}.csv` });
   a.click();
@@ -1428,6 +1473,7 @@ function openEditor(p, prefill = {}, note = '', opts = {}) {
   $('#brand-list').replaceChildren(...brands.map((b) => h('option', { value: b })));
   renderSuggest();
 
+  renderOpenBox();
   $('#edit-title').textContent = p ? 'Editar producto' : 'Nuevo producto';
   $('#delete-btn').hidden = !p;
   $('#to-list-btn').hidden = !p;
@@ -1444,6 +1490,79 @@ function openEditor(p, prefill = {}, note = '', opts = {}) {
   f.scrollTop = 0;
   if (!p && !v.name) f.elements.name.focus();
   else if (opts.newLot) $$('#lots-rows input[type=date]').pop()?.focus();
+}
+
+/* ----- Abierto ----- */
+function renderOpenBox() {
+  const p = state.editing;
+  const box = $('#open-box');
+  box.hidden = !p || isOut(p);
+  if (box.hidden) return;
+  const open = isOpen(p);
+  $('#open-text').textContent = open
+    ? [`Abierto el ${fmtDate(p.open.at)} (${openedAgo(p)})`, p.open.loc ? `en ${p.open.loc}` : null].filter(Boolean).join(' · ')
+    : 'Sin abrir';
+  $('#open-btn').hidden = open;
+  $('#open-btn-text').textContent = countable(p.unit) && Number(p.quantity) > 1 ? 'Abrí uno' : 'Lo abrí';
+  $('#unopen-btn').hidden = !open;
+}
+
+function openOpen(p) {
+  state.opening = p;
+  const f = $('#open-form');
+  const remembered = state.household?.catalog?.[catKey(p.name, p.brand)]?.openLoc;
+  const locs = S().locations;
+  fillSelect(f.elements.loc, locs, p.location);
+  f.elements.loc.value = locs.includes(remembered) ? remembered : p.location;
+  f.elements.at.value = toISO(new Date());
+  $('#open-title').textContent = `Abrí: ${p.name}`;
+  syncOpenHint();
+  $('#open-dialog').showModal();
+}
+
+function syncOpenHint() {
+  const p = state.opening;
+  const loc = $('#open-form').elements.loc.value;
+  const rest = Number(p.quantity) - 1;
+  $('#open-hint').textContent = countable(p.unit) && rest > 0 && loc !== p.location
+    ? `Solo el abierto va a ${loc}; ${rest === 1 ? 'el otro sigue' : `los otros ${fmtNum(rest)} siguen`} en ${p.location}.`
+    : 'El vencimiento no cambia.';
+}
+
+function submitOpen(e) {
+  e.preventDefault();
+  const p = state.opening;
+  const f = e.target;
+  const loc = f.elements.loc.value;
+  const at = f.elements.at.value || toISO(new Date());
+  const before = stockSnapshot(p);
+  // Un solo envase (o algo que se mide en kg, l…): se mueve el producto entero.
+  const whole = !countable(p.unit) || Number(p.quantity) <= 1;
+  const patch = whole
+    ? { open: { at, loc: null, from: loc !== p.location ? p.location : null }, location: loc }
+    : { open: { at, loc: loc !== p.location ? loc : null, from: null } };
+  saveProduct(p.id, patch);
+  const key = catKey(p.name, p.brand);
+  if (!state.household?.catalog?.[key]) remember(p, false);
+  be.patchHousehold(state.hid, { [`catalog.${key}.openLoc`]: loc });
+  $('#open-dialog').close();
+  // Si vino desde el formulario, se actualiza ahí sin perder lo que estaban editando.
+  if (state.editing?.id === p.id && $('#edit-dialog').open) {
+    state.editing = { ...p, ...patch };
+    if (whole) $('#edit-form').elements.location.value = loc;
+    renderOpenBox();
+  }
+  toast(`${p.name}: abierto${loc !== p.location ? `, en ${loc}` : ''}`, 'Deshacer', () => {
+    saveProduct(p.id, before);
+    if (state.editing?.id === p.id && $('#edit-dialog').open) $('#edit-dialog').close();
+  });
+}
+
+function unopenEditing() {
+  const p = state.editing;
+  saveProduct(p.id, { open: null });
+  state.editing = { ...p, open: null };
+  renderOpenBox();
 }
 
 /* ----- Tandas en el formulario ----- */
@@ -1634,6 +1753,7 @@ function saveEditor(e) {
   const close = () => $('#edit-dialog').close();
 
   if (state.editing) {
+    if (state.editing.open && row.quantity <= 0) row.open = null;
     be.update(state.hid, 'products', state.editing.id, row);
     applyPhotoDraft(catKey(row.name, row.brand), catKey(state.editing.name, state.editing.brand));
     remember(row, bought > 0);

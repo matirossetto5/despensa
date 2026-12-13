@@ -140,6 +140,12 @@
         <label class="field">Categoría<select name="category"></select></label>
       </div>
 
+      <div class="open-box" id="open-box" hidden>
+        <span id="open-text"></span>
+        <button type="button" class="btn" id="open-btn"><span id="open-btn-text">Lo abrí</span></button>
+        <button type="button" class="link small" id="unopen-btn" hidden>Ya no está abierto</button>
+      </div>
+
       <div id="expiry-block" class="stack-tight">
         <label class="field">Vencimiento
           <input name="expiry" type="date">
@@ -193,6 +199,22 @@
     <button type="button" class="icon-btn" data-close aria-label="Cerrar"><i data-icon="x"></i></button>
     <img id="photo-full" alt="">
     <p id="photo-caption"></p>
+  </dialog>
+
+  <!-- Marcar como abierto -->
+  <dialog id="open-dialog">
+    <form id="open-form" class="sheet" novalidate>
+      <div class="sheet-head">
+        <h2 id="open-title">Abrí</h2>
+        <button type="button" class="icon-btn" data-close aria-label="Cerrar"><i data-icon="x"></i></button>
+      </div>
+      <label class="field">¿Dónde lo guardás?<select name="loc"></select></label>
+      <p class="hint" id="open-hint"></p>
+      <label class="field">Cuándo se abrió<input name="at" type="date"></label>
+      <div class="sheet-foot">
+        <button type="submit" class="btn primary block">Listo</button>
+      </div>
+    </form>
   </dialog>
 
   <!-- Registrar una compra -->
