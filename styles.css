@@ -414,3 +414,11 @@ details.advanced[open] > summary::after { content: '▾'; }
 .art-cell { aspect-ratio: 1; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); font-size: 24px; display: grid; place-items: center; padding: 0; }
 .art-cell.active { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
 .art-cell .art-svg svg { width: 26px; height: 26px; }
+/* Productos: editar un producto entero (todas sus marcas) */
+.row.family .row-main { border: 0; background: none; padding: 0; text-align: left; color: var(--text); font: inherit; cursor: pointer; }
+.family-top { display: flex; gap: 12px; align-items: end; }
+.family-top .field { flex: 1; }
+.family-sheet .pick-list { border: 1px solid var(--line); border-radius: 10px; overflow-y: auto; background: var(--surface); }
+.family-sheet .pick-list .row { padding: 8px 12px; }
+.family-sheet .pick-list .row > .ic { color: var(--faint); flex: none; }
+.family-sheet .thumb.pack { width: 36px; height: 36px; border-radius: 7px; }
