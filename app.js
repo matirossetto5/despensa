@@ -1012,11 +1012,12 @@ function familyRows(f) {
   // Arriba, el producto con su imagen general; abajo, cada marca con la foto de su envase.
   const top = h('div', { class: 'row family' },
     artEl(head.name, familyCategory(all)),
-    h('div', { class: 'row-main' },
+    h('button', { class: 'row-main', 'aria-label': `Editar el producto ${head.name}`, onclick: () => openFamily(head.name) },
       h('div', { class: 'row-title' }, head.name),
       h('div', { class: 'row-sub' }, sub)),
     // Con una sola marca, el stock ya está en su fila: arriba no se repite.
-    nPres > 1 ? h('div', { class: 'stock' }, h('b', {}, summary || 'Nada'), 'en despensa') : null);
+    nPres > 1 ? h('div', { class: 'stock' }, h('b', {}, summary || 'Nada'), 'en despensa') : null,
+    h('button', { class: 'icon-btn', 'aria-label': `Editar ${head.name}`, title: 'Editar producto', onclick: () => openFamily(head.name) }, icon('edit', 18)));
   const kids = f.map((c, i) => {
     const issues = state.cfilter === 'todo' ? issuesOf(c) : [];
     const repeat = i > 0 && norm(f[i - 1].brand) === norm(c.brand);
@@ -1032,6 +1033,115 @@ function familyRows(f) {
   const more = h('div', { class: 'row variant add-variant' },
     h('button', { class: 'link', onclick: add }, icon('plus', 14), 'Otra marca'));
   return [top, ...kids, more];
+}
+
+/**
+ * Un producto entero (todas sus marcas y presentaciones): nombre, categoría e imagen,
+ * sus marcas para editar una por una, sumar otra o eliminarlo todo.
+ */
+function openFamily(name) {
+  const list = siblingsOf(name);
+  if (!list.length) return;
+  const head = familiesOf(list)[0][0];
+  const category = familyCategory(list);
+  const dlg = h('dialog', { class: 'ask family-sheet' });
+  const close = () => { if (dlg.open) dlg.close(); dlg.remove(); };
+  const go = (fn) => () => { close(); fn(); };
+  const nameIn = h('input', { name: 'name', value: head.name, autocomplete: 'off', required: true });
+  const catSel = h('select', { name: 'category' });
+  fillSelect(catSel, S().categories, category);
+  let art = artEl(head.name, category);
+  const refreshArt = () => { const n = artEl(head.name, catSel.value); n.onclick = pickHere; art.replaceWith(n); art = n; };
+  const pickHere = () => pickArt(head.name, catSel.value, refreshArt);
+  art.onclick = pickHere;
+  catSel.onchange = refreshArt;
+
+  const inStock = list.map((c) => stockOf(c.key)).filter((p) => p && !isOut(p));
+  const variantRow = (c) => h('button', { type: 'button', class: 'row', 'aria-label': `Editar ${[c.brand || 'sin marca', packLabel(c)].filter(Boolean).join(' ')}`, onclick: go(() => openProductEditor(c)) },
+    (() => { const t = thumbOf(c.name, c.brand, c.key); return h('span', { class: `thumb pack${t ? '' : ' no-photo'}` }, t ? h('img', { src: t, alt: '' }) : icon('image', 16)); })(),
+    h('div', { class: 'row-main' },
+      h('div', { class: 'row-title' }, c.brand || (isBulkPack(c.pack) ? 'A granel' : 'Sin marca')),
+      packLabel(c) ? h('div', { class: 'row-sub' }, packLabel(c)) : null),
+    (() => { const inv = stockOf(c.key); return inv && !isOut(inv) ? h('span', { class: 'have' }, `${fmtNum(inv.quantity)} ${inv.unit}`) : null; })(),
+    icon('edit', 16));
+
+  const save = async (e) => {
+    e.preventDefault();
+    const next = nameIn.value.trim();
+    if (!next) { nameIn.focus(); return toast('Escribí el nombre del producto.'); }
+    const cat = catSel.value;
+    const renamed = next !== head.name;
+    const others = renamed && norm(next) !== norm(head.name) ? siblingsOf(next) : [];
+    if (others.length && !await ask({
+      title: `¿Unir con ${others[0].name}?`,
+      text: `Ya hay un producto “${others[0].name}”. Sus marcas quedan juntas; si alguna marca tiene la misma presentación, se suman las cantidades y las compras.`,
+      ok: 'Unir',
+    })) return;
+    close();
+    if (renamed) {
+      // La imagen elegida pasa al nombre nuevo (si el otro no tiene una propia).
+      const own = state.household?.art?.[artKey(head.name)];
+      if (own && artKey(next) !== artKey(head.name)) {
+        patchNow({ [`art.${artKey(head.name)}`]: { __del: true }, ...(state.household?.art?.[artKey(next)] ? {} : { [`art.${artKey(next)}`]: own }) });
+      }
+      for (const c of list) rekeyProduct(c.key, { name: next, category: cat });
+    }
+    const target = others.length ? others[0].name : next;
+    const n = setFamilyCategory(siblingsOf(target), cat);
+    toast(others.length ? `Unido con ${target}` : renamed ? `Ahora se llama ${target}` : n ? `Categoría: ${cat}` : 'Sin cambios');
+  };
+
+  const remove = async () => {
+    const lines = list.map((c) => {
+      const inv = stockOf(c.key);
+      return `${[c.brand || 'Sin marca', packLabel(c)].filter(Boolean).join(' · ')}${inv && !isOut(inv) ? ` (en la despensa: ${fmtNum(inv.quantity)} ${inv.unit})` : ''}`;
+    });
+    if (!await ask({
+      title: `¿Eliminar ${head.name}?`,
+      text: `Se borra${list.length > 1 ? `n sus ${list.length} marcas y presentaciones` : ''} de Productos${inStock.length ? ' y de la despensa' : ''}. Las compras ya registradas quedan en los gastos.`,
+      list: list.length > 1 || inStock.length ? lines : [], ok: 'Eliminar', danger: true,
+    })) return;
+    close();
+    deleteFamily(list);
+  };
+
+  dlg.append(h('form', { class: 'sheet', novalidate: true, onsubmit: save },
+    h('div', { class: 'sheet-head' }, h('h2', {}, 'Producto'),
+      h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Cerrar', onclick: close }, icon('x'))),
+    h('div', { class: 'family-top' }, art,
+      h('label', { class: 'field' }, 'Nombre', nameIn)),
+    h('label', { class: 'field' }, 'Categoría (de todas sus marcas)', catSel),
+    h('div', { class: 'field' }, `Marcas y presentaciones (${list.length})`,
+      h('div', { class: 'pick-list' }, ...list.map(variantRow))),
+    h('button', { type: 'button', class: 'link small', onclick: go(() => openProductEditor(null, {
+      name: head.name, category: catSel.value, unit: head.unit, location: head.location,
+    }, `Otra marca o presentación de ${head.name}.`)) }, '+ Otra marca o presentación'),
+    h('p', { class: 'meta', style: 'margin:0' }, 'Para pasar una marca a otro producto, abrila y cambiale el nombre.'),
+    h('div', { class: 'sheet-foot' },
+      h('button', { type: 'button', class: 'btn ghost danger', 'aria-label': `Eliminar ${head.name}`, title: 'Eliminar producto', onclick: remove }, icon('trash', 18)),
+      h('button', { type: 'submit', class: 'btn primary' }, 'Guardar'))));
+  dlg.addEventListener('cancel', (e) => { e.preventDefault(); close(); });
+  dlg.addEventListener('click', (e) => { if (e.target === dlg) close(); });
+  document.body.append(dlg);
+  dlg.showModal();
+}
+
+/** Borra un producto entero: todas sus fichas, lo que hay en la despensa y su imagen elegida. Con Deshacer. */
+function deleteFamily(list) {
+  const name = list[0].name;
+  const cat = state.household?.catalog || {};
+  const saved = list.map((c) => ({ key: c.key, entry: cat[c.key], inv: stockOf(c.key) }));
+  const art = state.household?.art?.[artKey(name)];
+  const patch = Object.fromEntries(list.map((c) => [`catalog.${c.key}`, { __del: true }]));
+  if (art) patch[`art.${artKey(name)}`] = { __del: true };
+  patchNow(patch);
+  for (const x of saved) if (x.inv) be.remove(state.hid, 'products', x.inv.id);
+  toast(`Eliminado: ${name}`, 'Deshacer', () => {
+    const back = Object.fromEntries(saved.filter((x) => x.entry).map((x) => [`catalog.${x.key}`, x.entry]));
+    if (art) back[`art.${artKey(name)}`] = art;
+    patchNow(back);
+    for (const x of saved) if (x.inv) { const { id, ...data } = x.inv; be.set(state.hid, 'products', id, data); }
+  });
 }
 
 /** Todas las marcas de cada producto pasan a la categoría del producto. */
@@ -1193,7 +1303,7 @@ function rekeyProduct(oldKey, data, { markOpen = false, photo = true, strict = f
     patch[`catalog.${oldKey}`] = { __del: true };
     patch[`catalog.${key}`] = entry;
   }
-  be.patchHousehold(state.hid, patch);
+  patchNow(patch);
 
   if (key !== oldKey) {
     if (photo) { if (state.thumbs.has(key)) removePhoto(oldKey); else movePhoto(oldKey, key); }
@@ -1221,6 +1331,24 @@ function rekeyProduct(oldKey, data, { markOpen = false, photo = true, strict = f
       .forEach((x) => be.update(state.hid, 'shopping', x.id, { name: entry.name }));
   }
   return key;
+}
+
+/**
+ * Guarda cambios en la despensa y los aplica ya en la copia local, así varios cambios
+ * seguidos (renombrar todas las marcas de un producto) ven los anteriores.
+ */
+function patchNow(patch) {
+  be.patchHousehold(state.hid, patch);
+  if (!state.household) return;
+  for (const [path, v] of Object.entries(patch)) {
+    const keys = path.split('.');
+    let o = state.household;
+    for (const k of keys.slice(0, -1)) o = (o[k] = o[k] && typeof o[k] === 'object' ? { ...o[k] } : {});
+    const last = keys[keys.length - 1];
+    if (v && typeof v === 'object' && '__inc' in v) o[last] = (o[last] || 0) + v.__inc;
+    else if (v && typeof v === 'object' && v.__del) delete o[last];
+    else o[last] = v;
+  }
 }
 
 function saveProduct(id, patch) {
@@ -1443,14 +1571,14 @@ function artEl(name, category) {
     artFace(name, category));
 }
 
-function pickArt(name, category) {
+function pickArt(name, category, onDone) {
   const own = state.household?.art?.[artKey(name)];
   const auto = (() => { const n = norm(name); for (const [re, a] of ART_WORDS) if (re.test(n)) return a; return ART_CATEGORY[category] || null; })();
   const dlg = h('dialog', { class: 'ask' });
   const done = (v) => {
     if (dlg.open) dlg.close(); dlg.remove();
-    if (v === undefined) return;
-    be.patchHousehold(state.hid, { [`art.${artKey(name)}`]: v ? v : { __del: true } });
+    if (v !== undefined) patchNow({ [`art.${artKey(name)}`]: v ? v : { __del: true } });
+    onDone?.();
   };
   const cell = (a, sel) => h('button', { type: 'button', class: `art-cell${sel ? ' active' : ''}`, 'aria-label': a === BEAN ? 'Grano de café' : a, onclick: () => done(a === auto ? null : a) }, artFace(name, category, a));
   dlg.append(h('div', { class: 'sheet' },
