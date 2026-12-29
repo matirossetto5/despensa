@@ -28,6 +28,8 @@ const round = (n) => Math.round(n * 1000) / 1000;
 const num = (s) => { const n = parseFloat(String(s).replace(',', '.')); return Number.isFinite(n) ? n : 0; };
 const fmtNum = (n) => Number(n).toLocaleString('es-AR', { maximumFractionDigits: 2 });
 const norm = (s) => (s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().trim();
+/** Todas las palabras buscadas están, en cualquier orden. */
+const matches = (text, q) => { const t = norm(text).replace(/(\d),(\d)/g, '$1.$2'); return norm(q).replace(/(\d),(\d)/g, '$1.$2').split(/\s+/).every((w) => t.includes(w)); };
 const toISO = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 const addDaysISO = (n) => { const d = new Date(); d.setDate(d.getDate() + n); return toISO(d); };
 const fmtDate = (iso) => { const [y, m, d] = iso.split('-'); return `${d}/${m}/${y.slice(2)}`; };
@@ -50,14 +52,22 @@ function timeAgo(ts) {
   return new Date(ts).toLocaleDateString('es-AR');
 }
 
+const toastEl = $('#toast');
 let toastTimer;
-function toast(msg, actionLabel, onAction) {
-  const t = $('#toast');
+/** Aviso abajo. actions: pares etiqueta, función (hasta dos). */
+function toast(msg, ...actions) {
+  const t = toastEl;
   t.replaceChildren(h('span', {}, msg));
-  if (actionLabel) t.append(h('button', { onclick: () => { t.hidden = true; onAction(); } }, actionLabel));
+  for (let i = 0; i < actions.length; i += 2) {
+    if (actions[i]) t.append(h('button', { type: 'button', onclick: () => { t.hidden = true; actions[i + 1](); } }, actions[i]));
+  }
+  // Con una ventana abierta el aviso va adentro (si no, queda tapado y no se puede tocar).
+  const host = $$('dialog[open]').pop();
+  (host || document.body).append(t);
+  host?.addEventListener('close', () => { if (host.contains(t)) document.body.append(t); }, { once: true });
   t.hidden = false;
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => { t.hidden = true; }, actionLabel ? 5000 : 2600);
+  toastTimer = setTimeout(() => { t.hidden = true; }, actions[0] ? 6000 : 2600);
 }
 
 /**
@@ -124,7 +134,7 @@ const isOut = (p) => Number(p.quantity) <= 0;
 /** Queda poco (pero algo queda): pasa solo a compras. Los agotados no: se mandan a mano. */
 const isLow = (p) => Number(p.minStock) > 0 && !isOut(p) && Number(p.quantity) < Number(p.minStock);
 /** Ya está en la lista de compras (agregado a mano o desde un agotado). */
-const inList = (p) => state.shopping.some((s) => s.productId === p.id);
+const inList = (p) => state.shopping.some((s) => s.productId === p.id || s.key === keyOf(p));
 const isExpired = (p) => { const d = daysUntil(p.expiry); return d != null && d < 0 && !isOut(p); };
 const isSoon = (p) => { const d = daysUntil(p.expiry); return d != null && d >= 0 && d <= S().expiryWarnDays && !isOut(p); };
 
@@ -1323,10 +1333,22 @@ function rekeyProduct(oldKey, data, { markOpen = false, photo = true, strict = f
   const target = key !== oldKey ? cat[key] : null;
   const inv = stockOf(oldKey);
   const tInv = target ? stockOf(key) : null;
-  if (inv && tInv && inv.id !== tInv.id && inv.unit !== tInv.unit) {
-    toast(`No se pudo unir ${name}: uno se cuenta en ${inv.unit} y el otro en ${tInv.unit}.`);
-    return null;
+  // Al unir manda la unidad de la otra ficha; si no se puede convertir, la de la que tiene stock.
+  // Con data.unit (a granel) la cantidad ya se toma en esa unidad.
+  const src = inv && data.unit ? { ...inv, unit: data.unit } : inv;
+  let conv = null;
+  let unit = target ? (tInv || target).unit : null;
+  if (target && src && src.unit !== unit) {
+    const factor = unitFactor(src.unit, unit);
+    if (factor) conv = convertPatch(src, unit, factor);
+    else if (isOut(src)) conv = { unit, lots: [], quantity: 0, expiry: null, useLog: [] };
+    else if (!tInv || isOut(tInv)) unit = src.unit;
+    else {
+      toast(`No se pudo unir ${name}: uno se cuenta en ${unitPlural(src.unit)} y el otro en ${unitPlural(tInv.unit)}.`);
+      return null;
+    }
   }
+  const stock = inv && { ...inv, ...conv };
 
   let entry;
   const patch = {};
@@ -1339,6 +1361,7 @@ function rekeyProduct(oldKey, data, { markOpen = false, photo = true, strict = f
       for (const [k, v] of Object.entries(target)) if (v != null && v !== '' && !(k in data)) entry[k] = v;
       entry.name = target.name;
       entry.brand = target.brand;
+      if (unit) entry.unit = unit;
       entry.uses = (target.uses || 0) + (old.uses || 0);
       entry.since = Math.min(target.since || Date.now(), old.since || Date.now());
       entry.lastUsed = Math.max(target.lastUsed || 0, old.lastUsed || 0);
@@ -1353,6 +1376,9 @@ function rekeyProduct(oldKey, data, { markOpen = false, photo = true, strict = f
     if (photo) { if (state.thumbs.has(key)) removePhoto(oldKey); else movePhoto(oldKey, key); }
     state.purchases.filter((x) => x.key === oldKey)
       .forEach((x) => be.update(state.hid, 'purchases', x.id, { name: entry.name, brand: entry.brand, key }));
+    // Anotados en Compras sin estar en la despensa.
+    state.shopping.filter((x) => x.key === oldKey)
+      .forEach((x) => be.update(state.hid, 'shopping', x.id, { name: entry.name, brand: entry.brand, key }));
   }
 
   const openOf = (p) => (markOpen && !isOut(p) ? { at: toISO(new Date(p.updatedAt || Date.now())), loc: null, from: null } : null);
@@ -1361,18 +1387,19 @@ function rekeyProduct(oldKey, data, { markOpen = false, photo = true, strict = f
   fields.ckey = ckeyFor(key, entry.name, entry.brand);
   if (inv && tInv && inv.id !== tInv.id) {
     saveProduct(tInv.id, {
-      ...lotsPatch([...lotsOf(tInv), ...lotsOf(inv)]),
-      useLog: [...(tInv.useLog || []), ...(inv.useLog || [])].sort((a, b) => a[0] - b[0]).slice(-40),
+      ...(unit !== tInv.unit ? { unit } : {}),
+      ...lotsPatch(lotsOf(stock).reduce((acc, l) => addLot(acc, l.q, l.e), lotsOf(tInv))),
+      useLog: [...(unit === tInv.unit ? tInv.useLog || [] : []), ...(stock.useLog || [])].sort((a, b) => a[0] - b[0]).slice(-40),
       open: tInv.open || inv.open || openOf(inv),
     });
-    be.remove(state.hid, 'products', inv.id);
+    removeProduct(inv.id);
     state.shopping.filter((x) => x.productId === inv.id)
-      .forEach((x) => be.update(state.hid, 'shopping', x.id, { productId: tInv.id, name: entry.name }));
+      .forEach((x) => be.update(state.hid, 'shopping', x.id, { productId: tInv.id, name: entry.name, brand: entry.brand, key }));
   } else if (inv) {
     const open = !inv.open && openOf(inv);
-    saveProduct(inv.id, { ...fields, ...(open ? { open } : {}) });
+    saveProduct(inv.id, { ...conv, ...fields, ...(open ? { open } : {}) });
     if (key !== oldKey) state.shopping.filter((x) => x.productId === inv.id)
-      .forEach((x) => be.update(state.hid, 'shopping', x.id, { name: entry.name }));
+      .forEach((x) => be.update(state.hid, 'shopping', x.id, { name: entry.name, brand: entry.brand, key }));
   }
   return key;
 }
@@ -1396,7 +1423,39 @@ function patchNow(patch) {
 }
 
 function saveProduct(id, patch) {
-  be.update(state.hid, 'products', id, { ...patch, updatedAt: Date.now(), updatedBy: state.user.name });
+  const full = { ...patch, updatedAt: Date.now(), updatedBy: state.user.name };
+  // También en la copia local: varios cambios seguidos (unir dos marcas) ven los anteriores.
+  state.products = state.products.map((p) => (p.id === id ? { ...p, ...full } : p));
+  be.update(state.hid, 'products', id, full);
+}
+
+/* ----- Unidades: pasar lo que hay de una a otra ----- */
+const FACTORS = { 'kg>g': 1000, 'g>kg': 0.001, 'l>ml': 1000, 'ml>l': 0.001 };
+/** Por cuánto se multiplica al pasar de una unidad a otra (null si no son del mismo tipo). */
+const unitFactor = (from, to) => (from === to ? 1 : FACTORS[`${from}>${to}`] ?? null);
+
+/** Lo que trae cada envase en esa unidad: "500 g" → 0,5 en kg (null si no se sabe). */
+function sizeIn(size, unit) {
+  const m = /^\s*(\d+(?:[.,]\d+)?)\s*(kg|grs?|g|lts?|l|ml|cc)\.?\s*$/i.exec(size || '');
+  if (!m) return null;
+  const u = m[2].toLowerCase();
+  const k = unitFactor(u === 'kg' ? 'kg' : u.startsWith('g') ? 'g' : u.startsWith('l') ? 'l' : 'ml', unit);
+  return k == null ? null : num(m[1]) * k;
+}
+
+/** Cantidades de un ítem de la despensa pasadas a otra unidad. */
+function convertPatch(p, unit, factor) {
+  const x = (n) => round(Number(n) * factor);
+  return {
+    unit, ...lotsPatch(lotsOf(p).map((l) => ({ q: x(l.q), e: l.e }))),
+    minStock: x(p.minStock || 0), useLog: (p.useLog || []).map(([t, q]) => [t, x(q)]),
+  };
+}
+
+/** Saca un ítem de la despensa (también de la copia local). */
+function removeProduct(id) {
+  state.products = state.products.filter((p) => p.id !== id);
+  be.remove(state.hid, 'products', id);
 }
 
 /* =========================================================================
@@ -1531,7 +1590,7 @@ function catalogByName() {
  */
 function thumbOf(name, brand, key) {
   if (!name) return null;
-  return (key && state.thumbs.get(key)) || state.thumbs.get(catKey(name, brand)) || null;
+  return state.thumbs.get(key || catKey(name, brand)) || null;
 }
 
 /**
@@ -1984,8 +2043,7 @@ async function openPhoto(p, draft) {
   } else {
     const own = p.key || keyOf(p);
     img.src = thumbOf(p.name, p.brand, own) || '';
-    const key = state.thumbs.has(own) ? own : state.thumbs.has(catKey(p.name, p.brand)) ? catKey(p.name, p.brand) : null;
-    if (key) be.get(state.hid, 'photos', key).then((full) => { if (full?.d) img.src = full.d; }).catch(() => {});
+    if (state.thumbs.has(own)) be.get(state.hid, 'photos', own).then((full) => { if (full?.d) img.src = full.d; }).catch(() => {});
   }
   $('#photo-dialog').showModal();
 }
@@ -2025,6 +2083,9 @@ const stockSnapshot = (p) => ({
   open: p.open || null, location: p.location,
 });
 
+/** Lo que se agotó con el − (por si fue sin querer): id -> { at, before }. */
+const lastOut = new Map();
+
 function changeQty(p, dir) {
   const before = stockSnapshot(p);
   const amount = Math.min(step(p.unit), dir < 0 ? before.quantity : Infinity);
@@ -2033,6 +2094,11 @@ function changeQty(p, dir) {
   if (dir < 0) {
     patch = { ...lotsPatch(consumeLots(before.lots, amount)), useLog: [...before.useLog, [Date.now(), amount]].slice(-40) };
     Object.assign(patch, closeOpenPatch(p, patch.quantity, true));
+  } else if (!before.quantity && Date.now() - (lastOut.get(p.id)?.at || 0) < 120e3 && lastOut.get(p.id).before.quantity === amount) {
+    // Se había agotado recién y lo vuelven a sumar: fue un toque de más. Vuelve como estaba (vencimiento, abierto…).
+    saveProduct(p.id, lastOut.get(p.id).before);
+    lastOut.delete(p.id);
+    return;
   } else {
     // Lo sumado con + va a la tanda más nueva (la de vencimiento más lejano).
     const last = before.lots[before.lots.length - 1];
@@ -2042,7 +2108,8 @@ function changeQty(p, dir) {
   const after = { ...p, ...patch };
   const undo = () => saveProduct(p.id, before);
   if (after.quantity === 0) {
-    toast(`${p.name}: agotado`, inList(p) ? 'Deshacer' : 'A compras', inList(p) ? undo : () => addToList(after));
+    lastOut.set(p.id, { at: Date.now(), before });
+    toast(`${p.name}: agotado`, ...(inList(p) ? [] : ['A compras', () => addToList(after)]), 'Deshacer', undo);
   } else if (dir < 0 && !isLow(p) && isLow(after)) {
     toast(`${p.name}: queda poco, pasó a compras`, 'Deshacer', undo);
   } else if (dir < 0 && before.lots.length > 1 && before.expiry && after.expiry !== before.expiry) {
@@ -2057,8 +2124,7 @@ function changeQty(p, dir) {
    ========================================================================= */
 /** Productos con stock bajo que no fueron agregados a mano a la lista. */
 function shoppingAuto() {
-  const linked = new Set(state.shopping.map((s) => s.productId).filter(Boolean));
-  return state.products.filter((p) => isLow(p) && !linked.has(p.id));
+  return state.products.filter((p) => isLow(p) && !inList(p));
 }
 
 function renderShopping() {
@@ -2081,8 +2147,7 @@ function renderShopping() {
   const manual = [...state.shopping].sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
   const list = $('#shop-list');
 
-  const linked = new Set(state.shopping.map((s) => s.productId).filter(Boolean));
-  const soon = state.products.filter((p) => runsOutSoon(p) && !linked.has(p.id))
+  const soon = state.products.filter((p) => runsOutSoon(p) && !inList(p))
     .sort((a, b) => daysLeft(a) - daysLeft(b));
   const spend = spendCard();
 
@@ -2099,7 +2164,7 @@ function renderShopping() {
       thumbEl(p, { onEmpty: () => openEditor(p) }),
       h('button', { class: 'row-main', onclick: () => openEditor(p) },
         h('div', { class: 'row-title' }, p.name),
-        h('div', { class: 'row-sub' }, [`Llevar ${fmtNum(toBuy(p))} ${p.unit}`, `hay ${fmtNum(p.quantity)}`, p.brand].filter(Boolean).join(' · '))),
+        h('div', { class: 'row-sub' }, [`Llevar ${fmtNum(toBuy(p))} ${p.unit}`, p.brand, packLabel(entryOf(p)), `hay ${fmtNum(p.quantity)}`].filter(Boolean).join(' · '))),
       h('button', { class: 'btn', onclick: () => openBuy(p, { qty: toBuy(p) }) }, icon('check', 16), 'Compré'))), String(auto.length)));
   }
   if (soon.length) {
@@ -2107,64 +2172,72 @@ function renderShopping() {
       thumbEl(p, { onEmpty: () => openEditor(p) }),
       h('button', { class: 'row-main', onclick: () => openEditor(p) },
         h('div', { class: 'row-title' }, p.name),
-        h('div', { class: 'row-sub' }, [`Alcanza ~${daysLeft(p)} d`, `hay ${fmtNum(p.quantity)} ${p.unit}`, p.brand].filter(Boolean).join(' · '))),
+        h('div', { class: 'row-sub' }, [`Alcanza ~${daysLeft(p)} d`, p.brand, packLabel(entryOf(p)), `hay ${fmtNum(p.quantity)} ${p.unit}`].filter(Boolean).join(' · '))),
       h('button', {
         class: 'btn', 'aria-label': `Agregar ${p.name} a la lista`,
-        onclick: () => be.add(state.hid, 'shopping', {
-          name: p.name, quantity: toBuy(p), unit: p.unit, productId: p.id, addedBy: state.user.name, createdAt: Date.now(),
-        }),
+        onclick: () => addToList(p),
       }, icon('plus', 16), 'Agregar'))), 'según el consumo'));
   }
   if (manual.length) {
     sections.push(group('Agregados a mano', manual.map((s) => {
-      const prod = s.productId && state.products.find((p) => p.id === s.productId);
-      const sub = [s.brand, prod ? 'del inventario' : null, s.addedBy ? `${s.addedBy}, ${timeAgo(s.createdAt)}` : null].filter(Boolean).join(' · ');
+      const { prod, detail, any } = shopInfo(s);
+      const sub = [detail || (any ? 'cualquier marca' : null), prod ? `hay ${fmtNum(prod.quantity)} ${prod.unit}` : null, s.addedBy ? `${s.addedBy}, ${timeAgo(s.createdAt)}` : null].filter(Boolean).join(' · ');
+      const label = [s.name, detail].filter(Boolean).join(' ');
       return h('div', { class: 'row' },
-        h('button', { class: 'checkbox', 'aria-label': `Marcar ${s.name} como comprado`, onclick: () => checkItem(s, prod) }, icon('check', 14)),
-        thumbOf(prod?.name || s.name, prod?.brand) ? thumbEl(prod || { name: s.name }) : null,
+        h('button', { class: 'checkbox', 'aria-label': `Marcar ${label} como comprado`, onclick: () => checkItem(s) }, icon('check', 14)),
+        thumbOf(s.name, s.brand, prod ? keyOf(prod) : s.key) ? thumbEl(prod || { name: s.name, brand: s.brand, key: s.key }) : null,
         h('div', { class: 'row-main' },
-          h('div', { class: 'row-title' }, s.name, Number(s.quantity) > 1 ? h('span', { class: 'muted' }, ` × ${fmtNum(s.quantity)} ${s.unit}`) : null),
-          sub ? h('div', { class: 'row-sub' }, sub) : null));
+          h('div', { class: 'row-title' }, s.name, Number(s.quantity) > 1 || s.unit !== 'u' ? h('span', { class: 'muted' }, ` × ${fmtNum(s.quantity)} ${s.unit}`) : null),
+          sub ? h('div', { class: 'row-sub' }, sub) : null),
+        h('button', { class: 'icon-btn', 'aria-label': `Quitar ${label} de la lista`, title: 'Quitar de la lista', onclick: () => dropItem(s) }, icon('x', 18)));
     }), String(manual.length)));
   }
   list.replaceChildren(...sections);
 }
 
-/** Productos del listado (uno por nombre) que coinciden con lo buscado, por nombre o por marca. */
-function shopMatches(q) {
-  const groups = new Map();
-  for (const c of catalog()) {
-    const n = norm(c.name);
-    if (!groups.has(n)) groups.set(n, []);
-    groups.get(n).push(c);
-  }
-  for (const p of state.products) {
-    const n = norm(p.name);
-    if (!groups.has(n)) groups.set(n, [{ name: p.name, brand: p.brand, unit: p.unit, category: p.category }]);
-  }
-  return [...groups.entries()]
-    .map(([n, list]) => {
-      list.sort(byUsual);
-      const brandHit = !n.includes(q) && list.find((c) => norm(c.brand).includes(q));
-      return { n, list, c: brandHit || list[0], byBrand: !!brandHit, total: list.reduce((t, c) => t + (c.uses || 0), 0) };
-    })
-    .filter((x) => x.n.includes(q) || x.byBrand)
-    .sort((a, b) => Number(!a.n.startsWith(q)) - Number(!b.n.startsWith(q)) || Number(a.byBrand) - Number(b.byBrand)
-      || b.total - a.total || a.n.localeCompare(b.n, 'es'))
-    .slice(0, 8);
+/**
+ * Un renglón de la lista: el producto de la despensa (si está), marca y envase, y si es un tipo
+ * con varias marcas sin elegir ninguna (any).
+ * shopping/{id} = { name, brand?, key?, quantity, unit, productId|null, addedBy, createdAt }
+ */
+function shopInfo(s) {
+  const prod = state.products.find((p) => p.id === s.productId) || (s.key ? stockOf(s.key) : null) || null;
+  const c = prod ? entryOf(prod) || prod : (s.key && state.household?.catalog?.[s.key]) || null;
+  const detail = [c ? c.brand : s.brand, packLabel(c)].filter(Boolean).join(' · ');
+  return { prod, c, detail, any: !prod && !s.key && !s.brand && variantsOf(s.name).length > 1 };
 }
 
-/** El producto de la despensa con ese nombre (el que tiene stock primero). */
-const stockByName = (name) => {
-  const n = norm(name);
-  return state.products.filter((p) => norm(p.name) === n).sort((a, b) => Number(isOut(a)) - Number(isOut(b)))[0];
-};
+function dropItem(s) {
+  const { id, ...data } = s;
+  be.remove(state.hid, 'shopping', id);
+  toast(`${s.name}: fuera de la lista`, 'Deshacer', () => be.set(state.hid, 'shopping', id, data));
+}
 
-/** Ya está para comprar: agregado a mano, o en "Para reponer". */
-function onShopping(name) {
+/**
+ * Coincidencias del listado para Compras. Un tipo con una sola marca y envase es un renglón;
+ * con varias, primero el tipo (cualquier marca) y después cada marca y envase.
+ */
+function shopMatches(q) {
+  const out = [];
+  for (const f of familiesOf(catalog())) {
+    const total = f.reduce((t, c) => t + (c.uses || 0), 0);
+    const n = norm(f[0].name);
+    const base = { n, total, starts: n.startsWith(q) };
+    const hit = f.filter((c) => matches(`${c.name} ${c.brand || ''} ${packLabel(c)} ${sectionOf(c.name)}`, q));
+    if (!hit.length) continue;
+    if (f.length === 1) { out.push({ ...base, c: f[0], rows: [{ c: f[0], key: f[0].key }] }); continue; }
+    const byType = matches(`${f[0].name} ${sectionOf(f[0].name)}`, q);
+    out.push({ ...base, c: f[0], rows: [...(byType ? [{ c: f[0], key: null, count: f.length }] : []), ...hit.map((c) => ({ c, key: c.key }))] });
+  }
+  return out.sort((a, b) => Number(!a.starts) - Number(!b.starts) || b.total - a.total || a.n.localeCompare(b.n, 'es')).slice(0, 8);
+}
+
+/** Ya está para comprar esa marca y envase (key) o, sin key, ese tipo en general. */
+function onShopping(name, key) {
   const n = norm(name);
-  return state.shopping.some((s) => norm(s.name) === n)
-    || state.products.some((p) => norm(p.name) === n && isLow(p));
+  const inv = key ? stockOf(key) : null;
+  if (key) return state.shopping.some((s) => s.key === key || (inv && s.productId === inv.id)) || !!(inv && isLow(inv));
+  return state.shopping.some((s) => norm(s.name) === n && !s.key && !s.productId);
 }
 
 /** Sugerencias debajo del buscador de Compras. */
@@ -2176,30 +2249,32 @@ function renderShopSuggest() {
   const q = norm(raw);
   box.hidden = !q;
   if (!q) { box.replaceChildren(); return; }
-  const matches = shopMatches(q);
-  const rows = matches.map(({ c, list, byBrand }) => {
-    const inv = stockByName(c.name);
-    const already = onShopping(c.name);
-    const t = thumbOf(c.name, c.brand);
-    const brands = byBrand ? c.brand : list.length > 1 ? `${list.length} marcas` : c.brand;
-    const have = inv ? (isOut(inv) ? 'agotado' : `hay ${fmtNum(inv.quantity)} ${inv.unit}`) : null;
+  const found = shopMatches(q);
+  const rows = found.flatMap((m) => m.rows).slice(0, 14).map(({ c, key, count }) => {
+    const inv = key ? stockOf(key) : null;
+    const already = onShopping(c.name, key);
+    const t = key ? thumbOf(c.name, c.brand, key) : null;
+    const sub = key
+      ? [c.brand, packLabel(c), inv ? (isOut(inv) ? 'agotado' : `hay ${fmtNum(inv.quantity)} ${inv.unit}`) : null]
+      : ['Cualquier marca', `${count} opciones`];
+    const label = [c.name, ...(key ? [c.brand, packLabel(c)] : ['cualquier marca'])].filter(Boolean).join(' ');
     return h('button', {
-      type: 'button', class: 'row', 'aria-label': already ? `${c.name}: ya está en la lista` : `Agregar ${c.name} a la lista`,
-      onclick: () => addToShopping(c.name, byBrand ? c : null),
+      type: 'button', class: 'row', 'aria-label': already ? `${label}: ya está en la lista` : `Agregar ${label} a la lista`,
+      onclick: () => addToShopping(c.name, key),
     },
     t ? h('span', { class: 'thumb' }, h('img', { src: t, alt: '' }))
       : h('span', { class: `thumb noimg art tone-${toneOf(c)}` }, artFace(c.name, c.category)),
     h('div', { class: 'row-main' },
       h('div', { class: 'row-title' }, c.name),
-      h('div', { class: 'row-sub' }, [brands, have].filter(Boolean).join(' · ') || c.category || '')),
+      h('div', { class: 'row-sub' }, sub.filter(Boolean).join(' · ') || c.category || '')),
     already ? h('span', { class: 'in-list' }, icon('check', 14), 'En la lista') : h('span', { class: 'have' }, icon('plus', 18)));
   });
-  if (!matches.some((x) => x.n === q)) {
+  if (!found.some((x) => x.n === q)) {
     rows.push(h('button', { type: 'button', class: 'row create', onclick: () => addToShopping(raw) },
       h('span', { class: 'thumb' }, icon('plus', 18)),
       h('div', { class: 'row-main' },
         h('div', { class: 'row-title' }, `Agregar “${raw}”`),
-        h('div', { class: 'row-sub' }, matches.length ? 'Tal cual lo escribiste' : 'No está en tus productos'))));
+        h('div', { class: 'row-sub' }, found.length ? 'Tal cual lo escribiste' : 'No está en tus productos'))));
   }
   box.replaceChildren(...rows);
 }
@@ -2209,31 +2284,65 @@ function quickAdd(e) {
   const name = e.target.elements.entry.value.trim();
   if (!name) return;
   // Si lo escrito es justo un producto (o hay una sola coincidencia), se usa ese.
-  const matches = shopMatches(norm(name));
-  const pick = matches.find((x) => x.n === norm(name)) || (matches.length === 1 ? matches[0] : null);
-  addToShopping(pick ? pick.c.name : name, pick?.byBrand ? pick.c : null);
+  const found = shopMatches(norm(name));
+  const pick = found.find((x) => x.n === norm(name)) || (found.length === 1 ? found[0] : null);
+  if (pick) addToShopping(pick.c.name, pick.rows[0].key);
+  else addToShopping(name);
 }
 
-/** Suma algo a la lista: si es de la despensa queda enlazado (y se sugiere cuánto comprar). brand: la marca buscada. */
-function addToShopping(name, variant = null) {
+/** Suma algo a la lista. key: esa marca y envase (enlazado con la despensa si está); sin key, el tipo o lo escrito. */
+function addToShopping(name, key = null) {
   const input = $('#view .quick-add input');
   if (input) { input.value = ''; renderShopSuggest(); input.focus(); }
-  const prod = stockByName(name);
-  if (onShopping(name)) return toast(`${prod?.name || name} ya está en la lista.`);
-  const known = variant || variantsOf(name)[0];
+  const c = key ? state.household?.catalog?.[key] : null;
+  const prod = key ? stockOf(key) : null;
+  if (onShopping(name, key)) return toast(`${[name, c?.brand].filter(Boolean).join(' ')} ya está en la lista.`);
   be.add(state.hid, 'shopping', {
-    name: prod?.name || known?.name || name, quantity: prod ? toBuy(prod) : 1, unit: prod?.unit || known?.unit || 'u',
+    name, brand: c?.brand || '', key: key || null, quantity: prod ? toBuy(prod) : 1, unit: prod?.unit || c?.unit || variantsOf(name)[0]?.unit || 'u',
     productId: prod?.id || null, addedBy: state.user.name, createdAt: Date.now(),
-    ...(variant?.brand ? { brand: variant.brand } : {}),
   });
 }
 
-function checkItem(s, prod) {
-  if (prod) return openBuy(prod, { qty: Number(s.quantity) || step(prod.unit), item: s });
-  be.remove(state.hid, 'shopping', s.id);
-  const vs = variantsOf(s.name);
-  const known = vs.find((c) => s.brand && norm(c.brand) === norm(s.brand)) || vs[0];
-  toast(`Comprado: ${s.name}`, 'Cargar al inventario', () => openEditor(null, { ...(known ? fromCatalog(known) : { name: s.name }), quantity: s.quantity || 1 }));
+/** Comprado: si está en la despensa se suma ahí; si es un tipo sin marca elegida, se pregunta cuál. */
+async function checkItem(s) {
+  const { prod, any } = shopInfo(s);
+  const buy = (p) => openBuy(p, { qty: Number(s.quantity) || step(p.unit), item: s });
+  if (prod) return buy(prod);
+  let c = null;
+  if (any) {
+    c = await choose(`¿Cuál ${s.name} compraste?`, familiesOf(variantsOf(s.name))[0].map((v) => {
+      const inv = stockOf(v.key);
+      return [v, [v.brand || 'Sin marca', packLabel(v)].filter(Boolean).join(' · '), inv && !isOut(inv) ? `hay ${fmtNum(inv.quantity)} ${inv.unit}` : ''];
+    }));
+    if (!c) return;
+    const inv = stockOf(c.key);
+    if (inv) return buy(inv);
+  } else {
+    const vs = variantsOf(s.name);
+    c = vs.find((v) => v.key === s.key) || vs.find((v) => s.brand && norm(v.brand) === norm(s.brand)) || (s.brand ? null : vs[0]) || null;
+  }
+  const { id, ...data } = s;
+  be.remove(state.hid, 'shopping', id);
+  const load = () => openEditor(null, { ...(c ? fromCatalog(c) : { name: s.name }), quantity: s.quantity || 1 }, '', { fresh: !!c });
+  if (any) return load();
+  toast(`Comprado: ${s.name}`, 'Cargar al inventario', load, 'Deshacer', () => be.set(state.hid, 'shopping', id, data));
+}
+
+/** Ventana para elegir una opción. options: [valor, título, detalle]. Devuelve el valor o null. */
+function choose(title, options) {
+  return new Promise((resolve) => {
+    const dlg = h('dialog', { class: 'ask' });
+    const done = (v) => { if (dlg.open) dlg.close(); dlg.remove(); resolve(v); };
+    dlg.append(h('div', { class: 'sheet' },
+      h('div', { class: 'sheet-head' }, h('h2', {}, title)),
+      h('div', { class: 'list-card pick-list' }, ...options.map(([v, t, sub]) => h('button', { type: 'button', class: 'row', onclick: () => done(v) },
+        h('div', { class: 'row-main' }, h('div', { class: 'row-title' }, t), sub ? h('div', { class: 'row-sub' }, sub) : null)))),
+      h('div', { class: 'sheet-foot' }, h('button', { type: 'button', class: 'btn ghost', onclick: () => done(null) }, 'Cancelar'))));
+    dlg.addEventListener('cancel', (e) => { e.preventDefault(); done(null); });
+    dlg.addEventListener('click', (e) => { if (e.target === dlg) done(null); });
+    document.body.append(dlg);
+    dlg.showModal();
+  });
 }
 
 /* =========================================================================
@@ -2290,7 +2399,7 @@ function openBuy(p, { qty, item } = {}) {
   state.buyingItem = item || null;
   const f = $('#buy-form');
   $('#buy-title').textContent = `Compré: ${p.name}`;
-  $('#buy-sub').textContent = [p.brand, `hay ${fmtNum(p.quantity)} ${p.unit}`].filter(Boolean).join(' · ');
+  $('#buy-sub').textContent = [p.brand, packLabel(entryOf(p)), `hay ${fmtNum(p.quantity)} ${p.unit}`].filter(Boolean).join(' · ');
   f.elements.quantity.value = qty || step(p.unit);
   f.elements.price.value = '';
   f.elements.expiry.value = '';
@@ -2384,7 +2493,8 @@ function renderSpend() {
         : 'Sin compras con precio este mes')),
   ];
   if (list.length) {
-    body.push(group('Por categoría', bars(sumBy((x) => x.category || 'Otros'))));
+    // La categoría actual del producto (si se recategorizó, las compras viejas la siguen).
+    body.push(group('Por categoría', bars(sumBy((x) => state.household?.catalog?.[x.key]?.category || x.category || 'Otros'))));
     const byProduct = sumBy((x) => x.key).slice(0, 8).map(([k, v]) => {
       const x = list.find((y) => y.key === k);
       return [x.name, v, x.brand];
@@ -2408,8 +2518,8 @@ function renderSpend() {
 
 function shareList() {
   const lines = [
-    ...shoppingAuto().map((p) => `• ${p.name}${p.brand ? ` (${p.brand})` : ''}: ${fmtNum(toBuy(p))} ${p.unit}`),
-    ...state.shopping.map((s) => `• ${s.name}${s.brand ? ` (${s.brand})` : ''}${Number(s.quantity) > 1 ? `: ${fmtNum(s.quantity)} ${s.unit}` : ''}`),
+    ...shoppingAuto().map((p) => { const d = [p.brand, packLabel(entryOf(p))].filter(Boolean).join(', '); return `• ${p.name}${d ? ` (${d})` : ''}: ${fmtNum(toBuy(p))} ${p.unit}`; }),
+    ...state.shopping.map((s) => { const d = shopInfo(s).detail.replace(' · ', ', '); return `• ${s.name}${d ? ` (${d})` : ''}${Number(s.quantity) > 1 || s.unit !== 'u' ? `: ${fmtNum(s.quantity)} ${s.unit}` : ''}`; }),
   ];
   if (!lines.length) return toast('La lista está vacía.');
   const text = `Lista de compras\n${lines.join('\n')}`;
@@ -2779,7 +2889,7 @@ function renderPicker() {
   const exact = matches.some((c) => norm(c.name) === q);
   const rows = matches.map((c) => {
     const inv = stockOf(c.key);
-    const t = thumbOf(c.name, c.brand);
+    const t = thumbOf(c.name, c.brand, c.key);
     return h('button', { type: 'button', class: 'row', onclick: () => pickProduct(c) },
       t ? h('span', { class: 'thumb' }, h('img', { src: t, alt: '' }))
         : h('span', { class: `thumb noimg art tone-${toneOf(c)}` }, artFace(c.name, c.category)),
@@ -2955,12 +3065,12 @@ function renderPhotoEdit() {
   const name = f.elements.name.value.trim();
   const brand = f.elements.brand.value.trim();
   const draft = state.photoDraft;
-  const src = draft ? draft.t : draft === null ? null : thumbOf(name, brand, state.prodKey);
+  const src = draft ? draft.t : draft === null || !state.prodKey ? null : thumbOf(name, brand, state.prodKey);
   const prev = $('#photo-preview');
   prev.hidden = !src;
   if (src) prev.querySelector('img').src = src;
   $('#photo-pick-text').textContent = src ? 'Cambiar foto del envase' : 'Foto del envase';
-  $('#photo-remove').hidden = !(draft || (draft === undefined && state.thumbs.has(state.prodKey || catKey(name, brand))));
+  $('#photo-remove').hidden = !(draft || (draft === undefined && !!state.prodKey && state.thumbs.has(state.prodKey)));
 }
 
 async function pickPhoto(e) {
@@ -3012,12 +3122,32 @@ async function saveEditor(e) {
   const close = () => $('#edit-dialog').close();
 
   if (state.editing) {
-    if (state.editing.open && row.quantity <= 0) row.open = null;
-    be.update(state.hid, 'products', state.editing.id, row);
-    remember(row, bought > 0);
-    if (bought > 0) recordPurchase(row, bought, price);
+    // Solo se escribe lo que se tocó: lo demás puede haberlo cambiado la otra persona mientras tanto.
+    const was = state.editing;
+    const now = state.products.find((p) => p.id === was.id);
+    if (!now) { close(); toast(`${name} ya no está en la despensa: lo sacaron mientras lo editabas.`); return; }
+    const stockOfItem = (p) => JSON.stringify(lotsPatch(lotsOf(p)));
+    const patch = {};
+    for (const k of ['unit', 'location', 'category', 'minStock', 'notes']) if ((row[k] ?? '') !== (was[k] ?? '')) patch[k] = row[k];
+    let stock = stockOfItem(row) !== stockOfItem(was);
+    if (stock && stockOfItem(now) !== stockOfItem(was)) {
+      const mine = await ask({
+        title: `${now.updatedBy && now.updatedBy !== state.user.name ? now.updatedBy : 'Otra persona'} cambió ${name}`,
+        text: `Mientras editabas, la cantidad pasó a ${fmtNum(now.quantity)} ${now.unit}. ¿Qué dejamos?`,
+        ok: `La mía (${fmtNum(row.quantity)})`, cancel: `La de ahora (${fmtNum(now.quantity)})`, dismiss: null,
+      });
+      if (mine == null) return false;
+      stock = mine;
+    }
+    if (stock) {
+      Object.assign(patch, { lots: row.lots, quantity: row.quantity, expiry: row.expiry });
+      if (now.open && row.quantity <= 0) patch.open = null;
+    }
+    if (Object.keys(patch).length) saveProduct(was.id, patch);
+    if (Object.keys(patch).length) remember({ ...now, ...patch }, stock && bought > 0);
+    if (stock && bought > 0) recordPurchase({ ...now, ...patch }, bought, price);
     close();
-    toast('Guardado');
+    toast(Object.keys(patch).length ? 'Guardado' : 'Sin cambios');
     return;
   }
 
@@ -3066,7 +3196,7 @@ function addEditingToList() {
 function addToList(p) {
   if (inList(p)) { toast('Ya está en la lista.'); return false; }
   const id = be.add(state.hid, 'shopping', {
-    name: p.name, quantity: toBuy(p), unit: p.unit, productId: p.id,
+    name: p.name, brand: p.brand || '', key: keyOf(p), quantity: toBuy(p), unit: p.unit, productId: p.id,
     addedBy: state.user.name, createdAt: Date.now(),
   });
   toast(`${p.name}: a compras`, 'Deshacer', () => be.remove(state.hid, 'shopping', id));
@@ -3167,7 +3297,7 @@ const clashText = (c) => packLabel(c)
   ? `Ya está ${c.brand || 'sin marca'} en ${packLabel(c)}. Si es otra presentación, cambiá el envase o el contenido.`
   : `Ya está ${c.brand || 'sin marca'} sin envase. Si es otra presentación, completá el envase o el contenido.`;
 
-function submitProduct(e) {
+async function submitProduct(e) {
   e.preventDefault();
   const f = e.target;
   const val = (k) => f.elements[k].value.trim();
@@ -3183,6 +3313,30 @@ function submitProduct(e) {
   const cat = state.household?.catalog || {};
   const clash = sameVariant(name, data.brand, data, oldKey, true);
   if (clash) { toast(clashText(clash)); return; }
+
+  // Cambió en qué se cuenta: lo que hay se convierte (kg ↔ g, l ↔ ml) o se pregunta cuánto es.
+  const inv = oldKey ? stockOf(oldKey) : null;
+  let conv = null;
+  if (inv && inv.unit !== data.unit) {
+    let factor = unitFactor(inv.unit, data.unit);
+    if (factor == null && isOut(inv)) conv = { unit: data.unit, minStock: 0, useLog: [] };
+    else if (factor == null) {
+      const have = Number(inv.quantity);
+      const each = countable(inv.unit) ? sizeIn(data.size, data.unit) : sizeIn(data.size, inv.unit);
+      const guess = !each ? '' : countable(inv.unit) ? round(have * each) : countable(data.unit) ? Math.max(1, Math.round(have / each)) : '';
+      const ans = await ask({
+        title: `¿Cuánto hay en ${unitPlural(data.unit)}?`,
+        text: `${name} se contaba en ${unitPlural(inv.unit)} (hay ${fmtNum(have)}). Poné cuánto es en ${unitPlural(data.unit)}.`,
+        input: { value: guess === '' ? '' : String(guess).replace('.', ','), placeholder: 'Cantidad' }, ok: 'Guardar',
+      });
+      if (ans == null) return;
+      if (!(num(ans) > 0)) { toast('Poné una cantidad mayor a 0.'); return; }
+      factor = num(ans) / have;
+    }
+    if (!conv) conv = convertPatch(inv, data.unit, factor);
+    if (conv.minStock !== undefined) data.minStock = conv.minStock;
+  }
+
   let key;
   if (!oldKey) {
     key = variantKey(name, data.brand, data);
@@ -3191,6 +3345,10 @@ function submitProduct(e) {
   } else {
     // Arrastra lo que está en la despensa, el historial de compras y la lista.
     key = rekeyProduct(oldKey, data, { photo: false, strict: true }) || oldKey;
+    if (conv) {
+      saveProduct(inv.id, conv);
+      state.shopping.filter((x) => x.productId === inv.id).forEach((x) => be.update(state.hid, 'shopping', x.id, { unit: data.unit, quantity: toBuy({ ...inv, ...conv }) }));
+    }
   }
   applyPhotoDraft(key, oldKey);
   const section = sectionName(val('section'));
@@ -3207,7 +3365,19 @@ function submitProduct(e) {
   if ($('#edit-dialog').open && !state.picking && (!oldKey || editKey() === oldKey)) {
     for (const k of ['name', 'brand', 'category', 'unit', 'barcode', 'notes']) ef.elements[k].value = fields[k] ?? '';
     ef.elements.ckey.value = ckey;
-    if (state.editing) state.editing = { ...state.editing, ...fields, ckey: ckey || null };
+    if (state.editing) state.editing = { ...state.editing, ...fields, ckey: ckey || null, ...conv };
+    if (conv && state.editing) {
+      // La cantidad del formulario pasa a la unidad nueva.
+      const lots = lotsOf(state.editing);
+      ef.elements.quantity.value = state.editing.quantity;
+      ef.elements.expiry.value = state.editing.expiry || '';
+      ef.elements.alertOn.checked = Number(state.editing.minStock) > 0;
+      if (state.editing.minStock) ef.elements.minStock.value = state.editing.minStock;
+      setLotMode(lots.length > 1 ? lots : null);
+      state.buying = false;
+      $('#price-field').hidden = true;
+      updatePriceHint();
+    }
     syncAlertRow();
     if (state.lotMode) syncLotsLegend();
     renderProdCard();
@@ -3215,7 +3385,7 @@ function submitProduct(e) {
   if (opts.thenStock) {
     openEditor(null, { ...data, ckey, minStock: Number(cat[oldKey]?.minStock ?? S().minStockDefault) }, '', { fresh: true });
   } else {
-    toast(`${oldKey ? 'Producto guardado' : `Producto creado: ${name}`}${recat ? ` · categoría ${data.category} en todas sus marcas` : ''}`);
+    toast(conv && conv.quantity ? `Guardado: ahora hay ${fmtNum(conv.quantity)} ${data.unit}` : `${oldKey ? 'Producto guardado' : `Producto creado: ${name}`}${recat ? ` · categoría ${data.category} en todas sus marcas` : ''}`);
   }
 }
 
