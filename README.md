@@ -22,9 +22,9 @@ Inventario compartido de la despensa para usar en pareja. Es una web app instala
 
 **Inventario**
 - Cantidad, ubicación, **vencimiento** y tandas de cada producto.
-- Botones − / + en cada producto. El paso depende de la unidad: 1 u, 0,5 kg, 100 g, etc.
+- Botones − / + en cada producto (bajar la cantidad en el formulario también cuenta como consumo). El paso depende de la unidad: 1 u, 0,5 kg, 100 g, etc.
 - Resumen arriba con **vencidos**, **por vencer** y **para reponer**. Tocarlos filtra la lista.
-- Búsqueda por nombre o marca; filtro por ubicación; orden por ubicación, categoría, vencimiento, nombre o recientes.
+- Búsqueda por nombre, marca, envase o sección, con las palabras en cualquier orden; filtro por ubicación; orden por ubicación, categoría, vencimiento, nombre o recientes.
 - Si elegís un producto que ya está en la despensa, suma la cantidad (o una tanda nueva) en vez de duplicarlo.
 - Cada producto muestra quién lo modificó por última vez y cuándo.
 - Si eliminás algo por error, aparece **Deshacer**.
@@ -40,6 +40,9 @@ Inventario compartido de la despensa para usar en pareja. Es una web app instala
 - Al restar una unidad (o al terminarse) deja de figurar como abierto.
 - Los productos a granel no se marcan como abiertos.
 
+**Unidades**
+- Si cambiás en qué se cuenta un producto, lo que hay se convierte (kg ↔ g, l ↔ ml); si no se puede calcular (ej: de unidades a kg), la app pregunta cuánto es.
+
 **Alertas de stock**
 - Cada producto tiene su propia alerta: un interruptor y "Avisar si quedan menos de N". Con la alerta, cuando queda poco (pero algo queda) pasa solo a compras.
 - Lo agotado no pasa solo a compras: se manda con **A compras** (en la fila o en el aviso al agotarse).
@@ -47,7 +50,7 @@ Inventario compartido de la despensa para usar en pareja. Es una web app instala
 
 **Lista de compras**
 - Se arma sola con lo que bajó del mínimo e indica cuánto llevar.
-- Se pueden **agregar cosas a mano**. Si coinciden con un producto del inventario, al marcarlas como compradas se suman solas.
+- Se pueden **agregar cosas a mano**: una marca y envase puntual, un tipo en general (**cualquier marca**: al comprarlo se elige cuál) o algo que no está en Productos. Lo que está en el inventario se suma ahí al marcarlo como comprado. Con la **x** se quita sin comprarlo.
 - **Compartir la lista** por WhatsApp u otra app.
 
 **Ajustes**
@@ -96,7 +99,7 @@ Abrí <http://localhost:8080/?demo>. Los datos de ejemplo quedan solo en ese nav
 ## Limitaciones actuales
 
 - Las notificaciones aparecen al abrir la app, como mucho una por día. Para recibirlas con la app cerrada hace falta Firebase Cloud Messaging más una función programada (plan Blaze de Firebase).
-- Un producto tiene una sola fecha de vencimiento. Si tenés dos paquetes con fechas distintas, cargalos como dos productos o anotá la más próxima.
+- Si los dos cambian la cantidad de lo mismo sin conexión, al volver queda la última que se sincronizó.
 
 ## Estructura
 

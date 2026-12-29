@@ -670,7 +670,7 @@ function renderInventory() {
     h('div', { class: 'summary', id: 'inv-summary' }),
     h('div', { class: 'searchbar' },
       h('label', { class: 'search' }, icon('search', 18),
-        h('input', { type: 'search', placeholder: 'Buscar', 'aria-label': 'Buscar por nombre o marca', value: state.q, oninput: (e) => { state.q = e.target.value; renderInventory(); } })),
+        h('input', { type: 'search', placeholder: 'Buscar', 'aria-label': 'Buscar por nombre, marca, envase o sección', value: state.q, oninput: (e) => { state.q = e.target.value; renderInventory(); } })),
       h('select', { class: 'sort', 'aria-label': 'Ordenar', onchange: (e) => { state.sort = e.target.value; localStorage.setItem('sort', state.sort); renderInventory(); } },
         [['location', 'Por ubicación'], ['category', 'Por categoría'], ['expiry', 'Por vencimiento'], ['name', 'Por nombre'], ['recent', 'Recientes']]
           .map(([v, t]) => h('option', { value: v, selected: v === state.sort }, t)))),
@@ -727,7 +727,7 @@ function renderInventory() {
       h('button', { class: 'link', onclick: clearFilters }, 'Quitar filtros')));
     return;
   }
-  list.replaceChildren(...groupProducts(items).map(([title, g]) => group(title, inventoryRows(g), title ? String(g.length) : null)));
+  list.replaceChildren(...groupProducts(items).map(([title, g]) => group(title, inventoryRows(g, state.sort === 'location' ? title : state.loc), title ? String(g.length) : null)));
 }
 
 function clearFilters() {
@@ -742,7 +742,7 @@ const atLoc = (p, l) => p.location === l || (isOpen(p) && p.open.loc === l);
 function filterProducts() {
   const q = norm(state.q);
   return state.products.filter((p) =>
-    (!q || norm(`${p.name} ${p.brand || ''} ${sectionOf(p.name)}`).includes(q)) &&
+    (!q || matches(`${p.name} ${p.brand || ''} ${packLabel(entryOf(p))} ${sectionOf(p.name)}`, q)) &&
     (!state.loc || atLoc(p, state.loc)) &&
     (state.status === 'all' ||
       (state.status === 'open' && isOpen(p)) ||
@@ -827,7 +827,7 @@ function productRow(p, { variant = false, section = '', deep = false, sameBrand 
  * Filas de un grupo de la despensa: los productos de una misma sección van juntos, igual que
  * las marcas de un mismo producto, y los agotados, al final. Por vencimiento o recientes se respeta ese orden.
  */
-function inventoryRows(items) {
+function inventoryRows(items, place = '') {
   const outLast = (list) => [...list.filter((p) => !isOut(p)), ...list.filter(isOut)];
   const sort = state.status === 'soon' || state.status === 'expired' ? 'expiry' : state.sort;
   if (sort === 'expiry' || sort === 'recent') return outLast(items).map((p) => productRow(p));
@@ -836,12 +836,15 @@ function inventoryRows(items) {
   const done = (f) => f.every(isOut);
   const head = (title, category, sub, list, cls = 'family', name = title) => {
     const summary = stockSummaryOf(list);
-    return h('div', { class: `row ${cls}${done(list) ? ' out' : ''}` },
+    // Si hay más en otra ubicación (o el filtro deja algo afuera), no es el total.
+    const all = state.products.filter((p) => (norm(p.name) === norm(name) && cls !== 'section') || (cls === 'section' && sectionOf(p.name) === title));
+    const scope = stockSummaryOf(all) === summary ? 'en total' : place ? `en ${place}` : 'en esta vista';
+    return h('div', { class: `row ${cls === 'section' ? 'family' : cls}${done(list) ? ' out' : ''}` },
       artEl(name, category),
       h('div', { class: 'row-main' },
         h('div', { class: 'row-title' }, title),
         h('div', { class: 'row-sub' }, sub)),
-      h('div', { class: 'stock' }, h('b', {}, summary || 'Agotado'), summary ? 'en total' : null));
+      h('div', { class: 'stock' }, h('b', {}, summary || 'Agotado'), summary ? scope : null));
   };
   const outLastFams = (list) => [...list.filter((f) => !done(f)), ...list.filter(done)];
   // Las marcas de un tipo, con los envases de cada una juntos.
@@ -862,7 +865,7 @@ function inventoryRows(items) {
     }
     // Sección → tipo → marca → envase. Un tipo con una sola marca y envase va en una fila.
     return [
-      head(section, fs[0][0].category, `${fs.length} tipos`, fs.flat()),
+      head(section, fs[0][0].category, `${fs.length} tipos`, fs.flat(), 'section'),
       ...outLastFams(fs).flatMap((f) => {
         const { name, category } = f[0];
         if (f.length === 1) return [productRow(f[0], { section })];
@@ -966,7 +969,7 @@ function renderCatalog() {
   $('#cat-chips').replaceChildren(...chips);
 
   const q = norm(state.cq);
-  const items = pool.filter((c) => (!q || norm(`${c.name} ${c.brand} ${packLabel(c)} ${c.notes || ''} ${sectionOf(c.name)}`).includes(q)) && pass[state.cfilter || ''](c));
+  const items = pool.filter((c) => (!q || matches(`${c.name} ${c.brand || ''} ${packLabel(c)} ${c.notes || ''} ${sectionOf(c.name)}`, q)) && pass[state.cfilter || ''](c));
   if (!items.length) {
     list.replaceChildren(h('div', { class: 'empty' }, icon('search', 36), h('p', {}, 'Ningún producto coincide.'),
       h('div', { class: 'inline', style: 'justify-content:center;margin-top:12px' },
@@ -1229,7 +1232,7 @@ function brandList(all) {
 function renderBrands(all) {
   $('#cat-chips').replaceChildren();
   const q = norm(state.cq);
-  const brands = brandList(all).filter((b) => !q || norm(b.brand).includes(q));
+  const brands = brandList(all).filter((b) => !q || matches(b.brand, q));
   const noBrand = all.filter((c) => !c.brand);
   const list = $('#cat-list');
   if (!brands.length && !(noBrand.length && !q)) {
@@ -2882,12 +2885,12 @@ function openPicker(q = '', note = '') {
 function renderPicker() {
   const raw = $('#pick-q').value.trim();
   const q = norm(raw);
-  const matches = catalog()
-    .filter((c) => !q || norm(`${c.name} ${c.brand || ''} ${sectionOf(c.name)}`).includes(q))
+  const found = catalog()
+    .filter((c) => !q || matches(`${c.name} ${c.brand || ''} ${packLabel(c)} ${sectionOf(c.name)}`, q))
     .sort((a, b) => (q ? Number(!norm(a.name).startsWith(q)) - Number(!norm(b.name).startsWith(q)) : 0) || byUsual(a, b))
     .slice(0, 40);
-  const exact = matches.some((c) => norm(c.name) === q);
-  const rows = matches.map((c) => {
+  const exact = found.some((c) => norm(c.name) === q);
+  const rows = found.map((c) => {
     const inv = stockOf(c.key);
     const t = thumbOf(c.name, c.brand, c.key);
     return h('button', { type: 'button', class: 'row', onclick: () => pickProduct(c) },
@@ -3136,12 +3139,18 @@ async function saveEditor(e) {
         text: `Mientras editabas, la cantidad pasó a ${fmtNum(now.quantity)} ${now.unit}. ¿Qué dejamos?`,
         ok: `La mía (${fmtNum(row.quantity)})`, cancel: `La de ahora (${fmtNum(now.quantity)})`, dismiss: null,
       });
-      if (mine == null) return false;
+      if (mine == null) return;
       stock = mine;
     }
     if (stock) {
       Object.assign(patch, { lots: row.lots, quantity: row.quantity, expiry: row.expiry });
-      if (now.open && row.quantity <= 0) patch.open = null;
+      // Bajar la cantidad acá es consumir, igual que con el −.
+      const used = round(Number(now.quantity) - row.quantity);
+      if (used > 0 && !state.buying) {
+        patch.useLog = [...(now.useLog || []), [Date.now(), used]].slice(-40);
+        const { location, ...closed } = closeOpenPatch(now, row.quantity, true);
+        Object.assign(patch, closed, location && !patch.location ? { location } : {});
+      } else if (now.open && row.quantity <= 0) patch.open = null;
     }
     if (Object.keys(patch).length) saveProduct(was.id, patch);
     if (Object.keys(patch).length) remember({ ...now, ...patch }, stock && bought > 0);
@@ -3186,10 +3195,14 @@ function deleteEditing() {
   toast(`Eliminado: ${p.name}`, 'Deshacer', () => be.set(state.hid, 'products', id, data));
 }
 
-function addEditingToList() {
-  const p = state.editing;
-  if (!p) return;
-  if (addToList(p)) $('#edit-dialog').close();
+/** Guarda lo que se estaba editando y lo manda a compras. */
+async function addEditingToList() {
+  const id = state.editing?.id;
+  if (!id) return;
+  await saveEditor({ preventDefault() {}, target: $('#edit-form') });
+  if ($('#edit-dialog').open) return; // no se guardó (faltó algo o cancelaron)
+  const p = state.products.find((x) => x.id === id);
+  if (p) addToList(p);
 }
 
 /** Manda un producto de la despensa a la lista de compras. */
