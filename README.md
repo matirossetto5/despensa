@@ -8,7 +8,7 @@ Inventario compartido de la despensa para usar en pareja. Es una web app instala
 - **Productos**: la ficha de cada producto, que se carga una sola vez: nombre, **marca**, **foto del envase**, **envase y contenido** (ej: Caja de 1 l), categoría, en qué se cuenta (u, kg, l…), dónde se guarda y notas.
   - Buscador por nombre, marca, envase o notas. Orden por categoría, de la A a la Z, más comprados o recientes. Filtros: todos, en la despensa, sin stock (por producto: si alguna marca tiene stock, el producto está en la despensa, así cada producto cae en uno solo) y **Para ordenar** (sin marca, sin categoría o con "abierto" escrito en la marca).
   - **Producto → marcas → presentaciones.** Un producto (ej: Harina integral) agrupa todas sus marcas y presentaciones (Pureza · Paquete de 1 kg, Morixe · Paquete de 500 g…). Todos los productos se ven igual, aunque tengan una sola marca: arriba el producto y abajo cada marca con su stock (si hay varias, arriba va el total). Con **+ Otra marca** (debajo de sus marcas) o **+ Otra marca o presentación** en la ficha se carga otra: se copian los datos y se cambia la marca, el envase o el contenido. Una misma marca puede tener varias presentaciones, cada una con su stock y su historial de precios.
-  - **Secciones**: un nivel arriba del producto. Quedan cuatro: **sección → tipo → marca → envase** (ej: Gaseosas → Tónica → Schweppes → Lata de 354 ml), y cada envase tiene su stock. Se elige o se escribe en la ficha y es de todo el producto, no de cada marca. Con **Secciones** (o **Ordenar** en el aviso) se acomodan todos en una sola pantalla: hay sugerencias por el nombre, que se aplican solo si se tocan, y se guarda solo lo que cambió. Si el tipo y la marca están mezclados (Aderezos · “Mostaza Natura”, “Café Cabrales”) también se pueden separar ahí. Tocando el nombre de una sección en Productos se renombra, se une con otra o se saca. Una sección con un solo producto a la vista se muestra sin encabezado.
+  - **Secciones**: un nivel arriba del producto. Quedan cuatro: **sección → tipo → marca → envase** (ej: Gaseosas → Tónica → Schweppes → Lata de 354 ml), y cada envase tiene su stock. Se elige o se escribe en la ficha y es de todo el producto, no de cada marca. Con **Secciones** (en Productos) se acomoda todo en una sola pantalla: se tildan varios y se **mueven juntos**, con el lápiz se cambia tipo, marca y envase, y hay sugerencias que se aplican solo si se tocan. Nada cambia hasta guardar; si dos quedan iguales, avisa antes de unirlos. Tocando una sección se **pliega o despliega** (se recuerda en cada dispositivo; plegada, sigue mostrando si hay algo vencido o por reponer). Con el lápiz de la sección se renombra, se une con otra o se saca. Una sección con un solo tipo a la vista se muestra sin encabezado.
   - **Editar un producto entero**: tocando el nombre del producto (o el lápiz) se abre su ventana: se le cambia el **nombre** a todas sus marcas juntas (si queda igual a otro producto, se unen), la **categoría**, la **imagen general**, se abre cada marca para editarla, se suma otra o se **elimina el producto entero** (todas sus marcas y lo que haya en la despensa, con **Deshacer**). Cada marca se edita o elimina desde su ficha; para pasarla a otro producto se le cambia el nombre.
   - **Imágenes**: cada producto tiene una **imagen general** que la app elige sola por el nombre (café → un grano de café, leche → 🥛, harina → 🌾…) o por la categoría; tocándola se elige otra. Cada marca y envase tiene **su propia foto** (la del paquete), que se carga en su ficha; no se usa la foto de otra marca.
   - La **categoría es del producto**: al cambiarla en una ficha, la toman todas sus marcas. Si alguna quedó en otra categoría, aparece un aviso con **Unificar**.
@@ -51,7 +51,8 @@ Inventario compartido de la despensa para usar en pareja. Es una web app instala
 **Lista de compras**
 - Se arma sola con lo que bajó del mínimo e indica cuánto llevar.
 - Se pueden **agregar cosas a mano**: una marca y envase puntual, un tipo en general (**cualquier marca**: al comprarlo se elige cuál) o algo que no está en Productos. Lo que está en el inventario se suma ahí al marcarlo como comprado. Con la **x** se quita sin comprarlo.
-- **Compartir la lista** por WhatsApp u otra app.
+- Va **ordenada por sección** (o por categoría lo que no tiene), y tocando un renglón se cambia cuánto comprar.
+- **Compartir la lista** por WhatsApp u otra app, también por sección.
 
 **Ajustes**
 - Nombre de la despensa, código para invitar a tu pareja y lista de integrantes.
@@ -61,6 +62,7 @@ Inventario compartido de la despensa para usar en pareja. Es una web app instala
 - Tema automático, claro u oscuro.
 - Notificaciones diarias.
 - Exportar el inventario a Excel (CSV).
+- **Copia de seguridad**: guarda en un archivo la despensa, productos, secciones, compras, lista y fotos. Al **restaurar** se reemplaza todo (para todos los integrantes); antes se baja sola una copia de lo que hay en ese momento. No incluye integrantes ni código.
 
 ## Probarla ya (modo demo)
 

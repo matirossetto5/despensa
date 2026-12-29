@@ -123,6 +123,7 @@ const state = {
   cbrand: '',           // Productos: filtro por marca
   csort: localStorage.getItem('csort') || 'category',
   sort: localStorage.getItem('sort') || 'location',
+  collapsed: new Set(JSON.parse(localStorage.getItem('collapsed') || '[]')), // secciones plegadas
   editing: null,
   pendingName: null,
 };
@@ -707,6 +708,9 @@ function renderInventory() {
         'Abiertos ', h('span', { class: 'muted' }, nOpen)));
   }
 
+  const foldAll = foldAllChip();
+  if (foldAll && !['expiry', 'recent'].includes(state.sort)) $('#inv-chips').append(h('span', { class: 'chip-sep' }), foldAll);
+
   // Todavía no se usan secciones: se ofrece ordenar todo de una vez.
   $('#inv-fix').replaceChildren(...(state.loaded && offerSections() ? [sectionsBox()] : []));
 
@@ -834,6 +838,7 @@ function inventoryRows(items, place = '') {
   const fams = new Map();
   for (const p of items) { const n = norm(p.name); if (!fams.has(n)) fams.set(n, []); fams.get(n).push(p); }
   const done = (f) => f.every(isOut);
+  const isOpenSec = (s) => !!state.q || !state.collapsed.has(norm(s));
   const head = (title, category, sub, list, cls = 'family', name = title) => {
     const summary = stockSummaryOf(list);
     // Si hay más en otra ubicación (o el filtro deja algo afuera), no es el total.
@@ -841,9 +846,12 @@ function inventoryRows(items, place = '') {
     const scope = stockSummaryOf(all) === summary ? 'en total' : place ? `en ${place}` : 'en esta vista';
     return h('div', { class: `row ${cls === 'section' ? 'family' : cls}${done(list) ? ' out' : ''}` },
       artEl(name, category),
-      h('div', { class: 'row-main' },
-        h('div', { class: 'row-title' }, title),
-        h('div', { class: 'row-sub' }, sub)),
+      cls === 'section'
+        ? foldButton(title, isOpenSec(title), h('div', { class: 'row-title' }, title), h('div', { class: 'row-sub' }, sub),
+          isOpenSec(title) ? null : hiddenAlerts(list))
+        : h('div', { class: 'row-main' },
+          h('div', { class: 'row-title' }, title),
+          h('div', { class: 'row-sub' }, sub)),
       h('div', { class: 'stock' }, h('b', {}, summary || 'Agotado'), summary ? scope : null));
   };
   const outLastFams = (list) => [...list.filter((f) => !done(f)), ...list.filter(done)];
@@ -866,7 +874,7 @@ function inventoryRows(items, place = '') {
     // Sección → tipo → marca → envase. Un tipo con una sola marca y envase va en una fila.
     return [
       head(section, fs[0][0].category, `${fs.length} tipos`, fs.flat(), 'section'),
-      ...outLastFams(fs).flatMap((f) => {
+      ...(isOpenSec(section) ? outLastFams(fs) : []).flatMap((f) => {
         const { name, category } = f[0];
         if (f.length === 1) return [productRow(f[0], { section })];
         if (norm(name) === norm(section)) return brandRows(f);
@@ -874,6 +882,32 @@ function inventoryRows(items, place = '') {
       }),
     ];
   });
+}
+
+/** Encabezado que pliega o despliega una sección (se recuerda en este dispositivo). */
+function foldButton(section, open, ...kids) {
+  return h('button', { class: `row-main fold${open ? ' open' : ''}`, 'aria-expanded': String(open), 'aria-label': `${open ? 'Plegar' : 'Desplegar'} ${section}`, onclick: () => foldSections([section], open) },
+    h('span', { class: 'fold-icon', 'aria-hidden': 'true' }, icon('chevronRight', 16)), h('div', {}, kids));
+}
+
+function foldSections(list, fold) {
+  for (const s of list) state.collapsed[fold ? 'add' : 'delete'](norm(s));
+  localStorage.setItem('collapsed', JSON.stringify([...state.collapsed]));
+  render();
+}
+
+/** Botón para plegar o desplegar todas las secciones. */
+function foldAllChip() {
+  const all = sectionsInUse();
+  if (!all.length) return null;
+  const fold = all.some((s) => !state.collapsed.has(norm(s)));
+  return h('button', { class: 'chip', onclick: () => foldSections(all, fold) }, fold ? 'Plegar todo' : 'Desplegar todo');
+}
+
+/** Con la sección plegada se siguen viendo los avisos de lo que hay adentro. */
+function hiddenAlerts(list) {
+  const n = [['danger', list.filter(isExpired).length, 'vencido'], ['warn', list.filter(isSoon).length, 'por vencer'], ['warn', list.filter(isLow).length, 'para reponer']].filter(([, k]) => k);
+  return n.length ? h('div', { class: 'row-tags' }, n.map(([tone, k, t]) => h('span', { class: `tag ${tone}` }, `${k} ${t}${t === 'vencido' && k > 1 ? 's' : ''}`))) : null;
 }
 
 /** Total de varios ítems de la despensa: "3 pack + 1 u". */
@@ -966,6 +1000,8 @@ function renderCatalog() {
       state.cbrand === NO_BRAND ? 'Sin marca' : state.cbrand, ' ', icon('x', 13)), h('span', { class: 'chip-sep' }));
   }
   chips.push(h('span', { class: 'chip-sep' }), h('button', { class: 'chip', onclick: openSections }, icon('sort', 13), ' Secciones'));
+  const foldAll = foldAllChip();
+  if (foldAll && ['category', 'name'].includes(state.csort)) chips.push(foldAll);
   $('#cat-chips').replaceChildren(...chips);
 
   const q = norm(state.cq);
@@ -982,7 +1018,7 @@ function renderCatalog() {
   const byName = (a, b) => a[0].name.localeCompare(b[0].name, 'es');
   // Las de una misma sección van juntas (salvo por más comprados o recientes, que respetan ese orden).
   const rows = (fams) => sectionBlocks(fams, (f) => f[0].name).flatMap(({ section, fams: fs }) => (section
-    ? [sectionBand(section, fs.length), ...fs.flatMap((f) => familyRows(f, section)).map((el) => { el.classList.add('in-section'); return el; })]
+    ? [sectionBand(section, fs.length, q || !state.collapsed.has(norm(section))), ...(q || !state.collapsed.has(norm(section)) ? fs : []).flatMap((f) => familyRows(f, section)).map((el) => { el.classList.add('in-section'); return el; })]
     : fs.flatMap((f) => familyRows(f))));
   const sort = state.csort;
   if (sort === 'category') {
@@ -1818,12 +1854,11 @@ function fillSectionList() {
   $('#section-list').replaceChildren(...all.map((s) => h('option', { value: s })));
 }
 
-/** Encabezado de una sección en Productos. Tocarlo le cambia el nombre. */
-function sectionBand(section, n) {
+/** Encabezado de una sección en Productos: se pliega al tocarla; con el lápiz se le cambia el nombre. */
+function sectionBand(section, n, open) {
   return h('div', { class: 'row section-band' },
-    h('button', { class: 'row-main', 'aria-label': `Cambiar el nombre de la sección ${section}`, onclick: () => renameSection(section) },
-      h('span', { class: 'row-title' }, section), h('span', { class: 'row-sub' }, `${n} tipos`)),
-    h('span', { class: 'muted', 'aria-hidden': 'true' }, icon('edit', 16)));
+    foldButton(section, open, h('span', { class: 'row-title' }, section), h('span', { class: 'row-sub' }, `${n} tipos`)),
+    h('button', { class: 'icon-btn', 'aria-label': `Cambiar el nombre de la sección ${section}`, title: 'Cambiar nombre', onclick: () => renameSection(section) }, icon('edit', 16)));
 }
 
 async function renameSection(section) {
@@ -1891,100 +1926,183 @@ function sectionsBox() {
   return h('div', { class: 'fix-box' },
     h('div', {},
       h('b', {}, 'Podés ordenar los productos en secciones'),
-      h('small', {}, 'Por ejemplo, todos los fideos juntos dentro de Fideos. Hay sugerencias, pero elegís vos.')),
+      h('small', {}, 'Por ejemplo, todos los fideos juntos dentro de Fideos. Podés mover varios a la vez.')),
     h('button', { class: 'btn', onclick: openSections }, 'Ordenar'));
 }
 
 /**
- * Todos los productos con su sección, para acomodarlos en una sola pantalla. Arranca con lo que
- * ya está cargado: las sugerencias se aplican de a una (o todas) y solo se guarda lo que cambió.
+ * Todos los productos con su sección, para acomodarlos en una sola pantalla: se tildan varios y se
+ * mandan juntos a una sección, o con el lápiz se les cambia el tipo, la marca y el envase.
+ * Arranca con lo que ya está cargado; las sugerencias se aplican solo si se tocan. Todo queda en
+ * borrador hasta guardar, y se escribe solo lo que cambió.
  */
 function openSections() {
-  const rows = [];
-  for (const f of familiesOf(catalog())) {
-    const name = f[0].name;
-    const section = sectionOf(name);
-    const splits = f.filter(splitOf);
-    for (const c of splits) rows.push({ c, name, section, hint: splitOf(c) });
-    const rest = f.filter((c) => !splits.includes(c));
-    if (!rest.length) continue;
-    const sug = section ? '' : suggestSection(name);
-    rows.push({ name, section, hint: sug ? { section: sug } : null, brands: [...new Set(rest.map((c) => c.brand).filter(Boolean))].join(', ') });
-  }
-  // Lo que iría junto, junto (aunque todavía no tenga sección).
-  const near = (r) => r.section || r.hint?.section || '';
-  rows.sort((a, b) => Number(!near(a)) - Number(!near(b)) || near(a).localeCompare(near(b), 'es') || a.name.localeCompare(b.name, 'es'));
+  const items = familiesOf(catalog()).flat().map((c) => ({ c, name: c.name, brand: c.brand || '', pack: c.pack || '', size: c.size || '' }));
+  // La sección es del tipo: la comparten todas sus marcas y envases.
+  const secs = new Map(items.map((d) => [norm(d.name), sectionOf(d.name)]));
+  const secOf = (d) => secs.get(norm(d.name)) ?? sectionOf(d.name);
+  const picked = new Set();
+  let editing = null;
+  let q = '';
+
+  const renamed = (d) => d.name !== d.c.name || d.brand !== (d.c.brand || '') || d.pack !== (d.c.pack || '') || d.size !== (d.c.size || '');
+  const dirty = () => items.some((d) => renamed(d) || secOf(d) !== sectionOf(d.name));
+  const hintOf = (d) => {
+    const x = splitOf(d);
+    if (x) return x;
+    const s = secOf(d) ? '' : suggestSection(d.name);
+    return s ? { section: s } : null;
+  };
+  /** Al cambiar de tipo se lleva la sección, salvo que el tipo nuevo ya tenga una. */
+  const change = (d, x) => {
+    const before = secOf(d);
+    for (const k of ['name', 'brand', 'pack', 'size']) if (x[k] !== undefined) d[k] = x[k];
+    const n = norm(d.name);
+    if (x.section !== undefined) secs.set(n, x.section);
+    else if (!secs.get(n)) secs.set(n, sectionOf(d.name) || before);
+  };
 
   const dlg = h('dialog', { class: 'ask sections-sheet' });
-  const close = () => { if (dlg.open) dlg.close(); dlg.remove(); };
-  const apply = (r) => {
-    if (!r.hint || r.used) return;
-    r.used = true;
-    r.secIn.value = r.hint.section;
-    if (r.c) { r.nameIn.value = r.hint.name; r.brandIn.value = r.hint.brand; }
-    r.hintEl.remove();
+  const shut = () => { if (dlg.open) dlg.close(); dlg.remove(); };
+  const close = async () => {
+    if (dirty() && !await ask({ title: '¿Salir sin guardar?', text: 'Se pierde lo que acomodaste recién.', ok: 'Salir sin guardar', cancel: 'Seguir acomodando', danger: true })) return;
+    shut();
   };
-  const rowEl = (r) => {
-    r.secIn = sectionInput(r.section, `Sección de ${[r.name, r.c?.brand].filter(Boolean).join(' ')}`);
-    const x = r.hint;
-    r.hintEl = x ? h('button', { type: 'button', class: 'link small sec-hint', onclick: () => apply(r) },
-      `Usar ${r.c ? [x.section, x.name, x.brand, x.size].filter(Boolean).join(' → ') : x.section}`) : null;
-    if (!r.c) {
-      return h('div', { class: 'sec-row' },
-        h('div', { class: 'row-main' }, h('div', { class: 'row-title' }, r.name), r.brands ? h('div', { class: 'row-sub' }, r.brands) : null, r.hintEl),
-        r.secIn);
+  const list = h('div', { class: 'sec-list' });
+  const tools = h('div', { class: 'sec-tools' });
+  const target = sectionInput('', 'Sección a la que se mueven');
+  target.placeholder = 'Elegí o escribí la sección';
+  const moveText = h('b', {});
+  const mover = h('div', { class: 'sec-move', hidden: true }, moveText, target,
+    h('button', { type: 'button', class: 'btn primary', onclick: () => move() }, 'Mover'));
+
+  const visible = () => items.filter((d) => !q || matches(`${d.name} ${d.brand} ${packLabel(d)} ${secOf(d)}`, q));
+  const move = () => {
+    const s = sectionName(target.value);
+    if (!s && !target.dataset.empty) { target.dataset.empty = '1'; target.focus(); return toast('Sin escribir nada quedan sin sección. Tocá Mover de nuevo para confirmar.'); }
+    for (const d of picked) secs.set(norm(d.name), s);
+    picked.clear();
+    target.value = '';
+    delete target.dataset.empty;
+    draw();
+  };
+  target.addEventListener('input', () => delete target.dataset.empty);
+  target.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); move(); } });
+
+  const check = (on, label, onchange, some = false) => {
+    const el = h('input', { type: 'checkbox', class: 'sec-check', 'aria-label': label, onchange: (e) => { onchange(e.target.checked); draw(); } });
+    el.checked = on;
+    el.indeterminate = some;
+    return el;
+  };
+  const rowEl = (d) => {
+    const x = hintOf(d);
+    const label = [d.name, d.brand, packLabel(d)].filter(Boolean).join(' ');
+    const main = h('div', { class: 'row-main' },
+      h('div', { class: 'row-title' }, d.name),
+      h('div', { class: 'row-sub' }, [d.brand || (isBulkPack(d.pack) ? '' : 'Sin marca'), packLabel(d)].filter(Boolean).join(' · ')),
+      x ? h('button', { type: 'button', class: 'link small sec-hint', onclick: () => { change(d, x); draw(); } },
+        `Usar ${x.name ? [x.section, x.name, x.brand, x.size].filter(Boolean).join(' → ') : x.section}`) : null);
+    if (editing === d) {
+      const f = {};
+      const field = (k, t, value, listId) => h('label', {}, t, f[k] = h('input', { value, autocomplete: 'off', ...(listId ? { list: listId } : {}) }));
+      const apply = () => {
+        const name = f.name.value.trim();
+        if (!name) { f.name.focus(); return toast('Falta el tipo de producto.'); }
+        const bulk = isBulkPack(f.pack.value);
+        change(d, { section: sectionName(f.section.value), name, brand: f.brand.value.trim(), pack: bulk ? 'Granel' : f.pack.value.trim(), size: bulk ? '' : f.size.value.trim() });
+        editing = null;
+        draw();
+      };
+      main.replaceChildren(h('div', { class: 'sec-split', onkeydown: (e) => { if (e.key === 'Enter' && e.target.tagName === 'INPUT') { e.preventDefault(); apply(); } } },
+        field('section', 'Sección', secOf(d), 'section-list'), field('name', 'Tipo', d.name), field('brand', 'Marca', d.brand),
+        field('pack', 'Envase', d.pack), field('size', 'Contenido', d.size),
+        h('div', { class: 'inline', style: 'justify-content:flex-end' },
+          h('button', { type: 'button', class: 'btn ghost', onclick: () => { editing = null; draw(); } }, 'Cancelar'),
+          h('button', { type: 'button', class: 'btn', onclick: apply }, 'Listo'))));
+      d.apply = apply;
     }
-    r.nameIn = h('input', { value: r.name, autocomplete: 'off', placeholder: 'Tipo' });
-    r.brandIn = h('input', { value: r.c.brand || '', autocomplete: 'off', placeholder: 'Sin marca' });
-    return h('div', { class: 'sec-row split' },
-      h('div', { class: 'row-main' }, h('div', { class: 'row-title' }, [r.name, r.c.brand].filter(Boolean).join(' · ')),
-        packLabel(r.c) ? h('div', { class: 'row-sub' }, packLabel(r.c)) : null, r.hintEl,
-        h('div', { class: 'sec-split' },
-          h('label', {}, 'Sección', r.secIn), h('label', {}, 'Tipo', r.nameIn), h('label', {}, 'Marca', r.brandIn))));
+    return h('div', { class: `sec-row${editing === d ? ' split' : ''}${renamed(d) || secOf(d) !== sectionOf(d.name) ? ' changed' : ''}` },
+      check(picked.has(d), `Elegir ${label}`, (on) => picked[on ? 'add' : 'delete'](d)), main,
+      editing === d ? null : h('button', { type: 'button', class: 'icon-btn', 'aria-label': `Editar ${label}`, title: 'Tipo, marca y envase', onclick: () => { editing = d; draw(); } }, icon('edit', 16)));
   };
 
-  const save = (e) => {
+  const draw = () => {
+    const shown = visible();
+    const groups = new Map();
+    // Sin sección primero (es lo que falta); juntos los que tienen la misma sugerencia.
+    const near = (d) => secOf(d) || hintOf(d)?.section || '\uffff';
+    for (const d of [...shown].sort((a, b) => Number(!!secOf(a)) - Number(!!secOf(b)) || near(a).localeCompare(near(b), 'es') || a.name.localeCompare(b.name, 'es') || a.brand.localeCompare(b.brand, 'es'))) {
+      const s = secOf(d);
+      if (!groups.has(s)) groups.set(s, []);
+      groups.get(s).push(d);
+    }
+    const top = list.scrollTop;
+    list.replaceChildren(...[...groups].flatMap(([s, l]) => {
+      const n = l.filter((d) => picked.has(d)).length;
+      return [
+        h('label', { class: 'sec-head' },
+          check(n === l.length, `Elegir todo ${s || 'sin sección'}`, (on) => l.forEach((d) => picked[on ? 'add' : 'delete'](d)), n > 0 && n < l.length),
+          h('b', {}, s || 'Sin sección'), h('span', { class: 'muted' }, l.length)),
+        ...l.map(rowEl),
+      ];
+    }), ...(shown.length ? [] : [h('p', { class: 'ask-text', style: 'padding:14px' }, 'Nada coincide.')]));
+    list.scrollTop = top;
+    list.querySelector('.sec-row.split')?.scrollIntoView({ block: 'nearest' });
+    mover.hidden = !picked.size;
+    moveText.textContent = `${picked.size} elegido${picked.size === 1 ? '' : 's'}`;
+    const hints = shown.filter(hintOf);
+    tools.replaceChildren(...(hints.length ? [h('button', { type: 'button', class: 'link small', onclick: () => { hints.forEach((d) => { const x = hintOf(d); if (x) change(d, x); }); draw(); } },
+      hints.length > 1 ? `Usar las ${hints.length} sugerencias` : 'Usar la sugerencia')] : []));
+  };
+
+  /** Mismo tipo y marca, y la misma presentación (o una sin cargar): quedarían en una sola ficha. */
+  const clash = (a, b) => norm(a.name) === norm(b.name) && norm(a.brand) === norm(b.brand || '') && (presOf(a) === presOf(b) || !presOf(a) || !presOf(b));
+  const save = async (e) => {
     e.preventDefault();
-    const empty = rows.find((r) => r.nameIn && !r.nameIn.value.trim());
-    if (empty) { empty.nameIn.focus(); return toast('Falta el tipo de producto.'); }
-    close();
-    const map = {};
-    const split = new Set();
+    if (editing) { editing.apply(); if (editing) return; }
+    const moved = items.filter(renamed);
+    const joins = moved.flatMap((d) => items.filter((o) => o !== d && clash(d, o) && (!moved.includes(o) || items.indexOf(o) < items.indexOf(d)))
+      .map((o) => `${[d.c.name, d.c.brand, packLabel(d.c)].filter(Boolean).join(' · ')} + ${[o.c.name, o.c.brand, packLabel(o.c)].filter(Boolean).join(' · ')}`));
+    if (joins.length && !await ask({ title: `Se ${joins.length > 1 ? `van a unir ${joins.length} pares` : 'van a unir dos'}`, text: 'Quedan con el mismo tipo, marca y envase: se suman las cantidades y las compras.', list: joins, ok: 'Unir y guardar' })) return;
+    shut();
+
     let changed = 0;
     let failed = 0;
-    for (const r of rows) {
-      const section = sectionName(r.secIn.value);
-      const name = r.c ? r.nameIn.value.trim() : r.name;
-      const brand = r.c ? r.brandIn.value.trim() : '';
-      const size = r.used && r.hint.size;
-      if (r.c && (name !== r.name || brand !== (r.c.brand || '') || size)) {
-        if (!rekeyProduct(r.c.key, { name, brand, ...(size ? { size } : {}) })) { failed++; continue; }
-        if (section) map[name] = section;
-        split.add(name);
-        changed++;
-      } else if (section !== r.section) { map[r.name] = section; changed++; }
+    // Primero los que no chocan con uno que todavía no se movió (si no, se unirían por el camino).
+    const left = [...moved];
+    while (left.length) {
+      const i = Math.max(0, left.findIndex((d) => !left.some((o) => o !== d && clash(d, o.c))));
+      const [d] = left.splice(i, 1);
+      const old = d.c;
+      if (rekeyProduct(old.key, { name: d.name, brand: d.brand, pack: d.pack, size: d.size })) changed++;
+      else { failed++; d.name = old.name; }
     }
+    const map = {};
+    for (const d of items) if (secOf(d) !== sectionOf(d.name)) map[d.name] = secOf(d);
     if (Object.keys(map).length) setSections(map);
     // Al separar, un tipo puede juntar marcas de distintas categorías: queda una sola.
-    for (const name of split) {
+    for (const name of new Set(moved.map((d) => d.name))) {
       const sibs = siblingsOf(name);
       if (sibs.length) setFamilyCategory(sibs, familyCategory(sibs));
     }
-    if (!failed) toast(changed ? `Listo: ${changed} cambio${changed > 1 ? 's' : ''}` : 'Sin cambios'); // si algo falló, queda a la vista ese aviso
+    changed += Object.keys(map).length;
+    if (!failed) toast(changed ? 'Listo: quedó acomodado' : 'Sin cambios'); // si algo falló, queda a la vista ese aviso
   };
 
-  const nHints = rows.filter((r) => r.hint).length;
   dlg.append(h('form', { class: 'sheet', novalidate: true, onsubmit: save },
     h('div', { class: 'sheet-head' }, h('h2', {}, 'Ordenar en secciones'),
       h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Cerrar', onclick: close }, icon('x'))),
-    h('p', { class: 'ask-text' }, 'Escribí o elegí la sección de cada producto. Las sugerencias se aplican solo si las tocás, y nada cambia hasta que guardes.'),
-    nHints ? h('button', { type: 'button', class: 'link small', style: 'justify-self:start', onclick: (e) => { rows.forEach(apply); e.target.remove(); } }, `Usar las ${nHints} sugerencias`) : null,
-    h('div', { class: 'sec-list' }, ...rows.map(rowEl)),
+    h('p', { class: 'ask-text' }, 'Tildá varios para moverlos juntos, o tocá el lápiz para cambiar tipo, marca y envase. Nada cambia hasta que guardes.'),
+    h('label', { class: 'search' }, icon('search', 18),
+      h('input', { type: 'search', placeholder: 'Buscar', 'aria-label': 'Buscar en la lista', oninput: (e) => { q = e.target.value; draw(); }, onkeydown: (e) => { if (e.key === 'Enter') e.preventDefault(); } })),
+    tools, list, mover,
     h('div', { class: 'sheet-foot' },
       h('button', { type: 'button', class: 'btn ghost', onclick: close }, 'Cancelar'),
       h('button', { type: 'submit', class: 'btn primary' }, 'Guardar'))));
   // Sin cerrar al tocar afuera: se perdería lo que se estuvo acomodando.
   dlg.addEventListener('cancel', (e) => { e.preventDefault(); close(); });
+  draw();
   document.body.append(dlg);
   dlg.showModal();
 }
@@ -2146,56 +2264,104 @@ function renderShopping() {
   ]);
   renderShopSuggest();
 
-  const auto = shoppingAuto().sort((a, b) => (a.category || '').localeCompare(b.category || '', 'es') || a.name.localeCompare(b.name, 'es'));
-  const manual = [...state.shopping].sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
   const list = $('#shop-list');
-
+  const groups = shoppingGroups();
   const soon = state.products.filter((p) => runsOutSoon(p) && !inList(p))
     .sort((a, b) => daysLeft(a) - daysLeft(b));
   const spend = spendCard();
 
-  if (!auto.length && !manual.length && !soon.length) {
+  if (!groups.length && !soon.length) {
     list.replaceChildren(...[spend, h('div', { class: 'empty' }, icon('check', 40),
       h('p', { class: 'serif', style: 'font-size:19px;color:var(--text)' }, 'No falta nada'),
       h('p', {}, 'Los productos que bajen de su stock mínimo aparecen acá solos.'))].filter(Boolean));
     return;
   }
 
+  const row = ({ s, name, quantity, unit }) => {
+    const { prod, detail, any } = shopInfo(s);
+    const sub = [detail || (any ? 'cualquier marca' : null), prod ? `hay ${fmtNum(prod.quantity)} ${prod.unit}` : null,
+      s.auto ? null : s.addedBy ? `${s.addedBy}, ${timeAgo(s.createdAt)}` : null].filter(Boolean).join(' · ');
+    const label = [name, detail].filter(Boolean).join(' ');
+    return h('div', { class: 'row shop' },
+      h('button', { class: 'checkbox', 'aria-label': `Marcar ${label} como comprado`, onclick: () => (s.auto ? openBuy(prod, { qty: quantity }) : checkItem(s)) }, icon('check', 14)),
+      thumbOf(name, s.brand, prod ? keyOf(prod) : s.key) ? thumbEl(prod || { name, brand: s.brand, key: s.key }) : null,
+      h('button', { class: 'row-main', 'aria-label': `Cambiar la cantidad de ${label}`, onclick: () => editShopItem(s) },
+        h('div', { class: 'row-title' }, name),
+        sub ? h('div', { class: 'row-sub' }, sub) : null,
+        s.auto ? h('div', { class: 'row-tags' }, h('span', { class: 'tag warn' }, 'Queda poco')) : null),
+      h('button', { class: 'shop-qty', 'aria-hidden': 'true', tabindex: '-1', onclick: () => editShopItem(s) }, `${fmtNum(quantity)} ${unit}`),
+      s.auto ? null : h('button', { class: 'icon-btn', 'aria-label': `Quitar ${label} de la lista`, title: 'Quitar de la lista', onclick: () => dropItem(s) }, icon('x', 18)));
+  };
   const sections = spend ? [spend] : [];
-  if (auto.length) {
-    sections.push(group('Para reponer', auto.map((p) => h('div', { class: 'row' },
-      thumbEl(p, { onEmpty: () => openEditor(p) }),
-      h('button', { class: 'row-main', onclick: () => openEditor(p) },
-        h('div', { class: 'row-title' }, p.name),
-        h('div', { class: 'row-sub' }, [`Llevar ${fmtNum(toBuy(p))} ${p.unit}`, p.brand, packLabel(entryOf(p)), `hay ${fmtNum(p.quantity)}`].filter(Boolean).join(' · '))),
-      h('button', { class: 'btn', onclick: () => openBuy(p, { qty: toBuy(p) }) }, icon('check', 16), 'Compré'))), String(auto.length)));
-  }
+  sections.push(...groups.map(([title, items]) => group(title, items.map(row), String(items.length))));
   if (soon.length) {
     sections.push(group('Se acaban pronto', soon.map((p) => h('div', { class: 'row' },
       thumbEl(p, { onEmpty: () => openEditor(p) }),
       h('button', { class: 'row-main', onclick: () => openEditor(p) },
         h('div', { class: 'row-title' }, p.name),
         h('div', { class: 'row-sub' }, [`Alcanza ~${daysLeft(p)} d`, p.brand, packLabel(entryOf(p)), `hay ${fmtNum(p.quantity)} ${p.unit}`].filter(Boolean).join(' · '))),
-      h('button', {
-        class: 'btn', 'aria-label': `Agregar ${p.name} a la lista`,
-        onclick: () => addToList(p),
-      }, icon('plus', 16), 'Agregar'))), 'según el consumo'));
-  }
-  if (manual.length) {
-    sections.push(group('Agregados a mano', manual.map((s) => {
-      const { prod, detail, any } = shopInfo(s);
-      const sub = [detail || (any ? 'cualquier marca' : null), prod ? `hay ${fmtNum(prod.quantity)} ${prod.unit}` : null, s.addedBy ? `${s.addedBy}, ${timeAgo(s.createdAt)}` : null].filter(Boolean).join(' · ');
-      const label = [s.name, detail].filter(Boolean).join(' ');
-      return h('div', { class: 'row' },
-        h('button', { class: 'checkbox', 'aria-label': `Marcar ${label} como comprado`, onclick: () => checkItem(s) }, icon('check', 14)),
-        thumbOf(s.name, s.brand, prod ? keyOf(prod) : s.key) ? thumbEl(prod || { name: s.name, brand: s.brand, key: s.key }) : null,
-        h('div', { class: 'row-main' },
-          h('div', { class: 'row-title' }, s.name, Number(s.quantity) > 1 || s.unit !== 'u' ? h('span', { class: 'muted' }, ` × ${fmtNum(s.quantity)} ${s.unit}`) : null),
-          sub ? h('div', { class: 'row-sub' }, sub) : null),
-        h('button', { class: 'icon-btn', 'aria-label': `Quitar ${label} de la lista`, title: 'Quitar de la lista', onclick: () => dropItem(s) }, icon('x', 18)));
-    }), String(manual.length)));
+      h('button', { class: 'btn', 'aria-label': `Agregar ${p.name} a la lista`, onclick: () => addToList(p) }, icon('plus', 16), 'Agregar'))), 'según el consumo'));
   }
   list.replaceChildren(...sections);
+}
+
+/**
+ * Todo lo que hay que comprar, por sección (o por categoría lo que no tiene), como para recorrer
+ * el súper: lo que queda poco (auto) junto con lo agregado a mano. Lo que no se reconoce, al final.
+ */
+function shoppingGroups() {
+  const rows = [
+    ...shoppingAuto().map((p) => ({ s: { auto: true, name: p.name, brand: p.brand, key: keyOf(p), productId: p.id }, name: p.name, category: p.category, quantity: toBuy(p), unit: p.unit })),
+    ...state.shopping.map((s) => ({ s, name: s.name, category: (shopInfo(s).c || variantsOf(s.name)[0])?.category, quantity: Number(s.quantity) || 1, unit: s.unit || 'u' })),
+  ];
+  const m = new Map();
+  for (const x of rows) {
+    const known = x.s.key || x.s.productId || variantsOf(x.name).length;
+    const cat = x.category && x.category !== 'Otros' ? x.category : '';
+    const title = sectionOf(x.name) || (known ? cat : suggestSection(x.name)) || 'Otros';
+    if (!m.has(title)) m.set(title, []);
+    m.get(title).push(x);
+  }
+  return [...m.entries()]
+    .sort(([a], [b]) => Number(a === 'Otros') - Number(b === 'Otros') || a.localeCompare(b, 'es'))
+    .map(([t, l]) => [t, l.sort((a, b) => a.name.localeCompare(b.name, 'es') || (a.s.brand || '').localeCompare(b.s.brand || '', 'es'))]);
+}
+
+/** Cambiar cuánto comprar. Lo que está solo porque queda poco pasa a la lista con esa cantidad. */
+function editShopItem(s) {
+  const { prod, detail } = shopInfo(s);
+  const unit = s.unit || prod?.unit || 'u';
+  const q = h('input', { type: 'number', inputmode: 'decimal', min: 0, step: 'any', value: s.auto ? toBuy(prod) : Number(s.quantity) || 1, 'aria-label': `Cantidad (${unitPlural(unit)})` });
+  const move = (d) => () => { q.value = Math.max(0, round(num(q.value) + d * step(unit))); };
+  const dlg = h('dialog', { class: 'ask' });
+  const close = () => { if (dlg.open) dlg.close(); dlg.remove(); };
+  const save = (e) => {
+    e.preventDefault();
+    const n = round(num(q.value));
+    if (!(n > 0)) { q.focus(); return toast('Poné una cantidad mayor a 0.'); }
+    close();
+    if (s.auto) {
+      be.add(state.hid, 'shopping', {
+        name: s.name, brand: s.brand || '', key: s.key, quantity: n, unit, productId: s.productId, addedBy: state.user.name, createdAt: Date.now(),
+      });
+    } else be.update(state.hid, 'shopping', s.id, { quantity: n });
+  };
+  dlg.append(h('form', { class: 'sheet', novalidate: true, onsubmit: save },
+    h('div', { class: 'sheet-head' }, h('h2', {}, `Comprar ${s.name}`),
+      h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Cerrar', onclick: close }, icon('x'))),
+    detail ? h('p', { class: 'ask-text' }, detail) : null,
+    h('div', { class: 'field' }, h('span', {}, `Cantidad (${unitPlural(unit)})`),
+      h('div', { class: 'stepper' },
+        h('button', { type: 'button', 'aria-label': 'Restar', onclick: move(-1) }, icon('minus', 16)), q,
+        h('button', { type: 'button', 'aria-label': 'Sumar', onclick: move(1) }, icon('plus', 16)))),
+    prod ? h('button', { type: 'button', class: 'link small', style: 'justify-self:start', onclick: () => { close(); openEditor(prod); } }, 'Ver en la despensa') : null,
+    h('div', { class: 'sheet-foot' },
+      h('button', { type: 'button', class: 'btn ghost', onclick: close }, 'Cancelar'),
+      h('button', { type: 'submit', class: 'btn primary' }, 'Guardar'))));
+  dlg.addEventListener('cancel', (e) => { e.preventDefault(); close(); });
+  dlg.addEventListener('click', (e) => { if (e.target === dlg) close(); });
+  document.body.append(dlg);
+  dlg.showModal();
 }
 
 /**
@@ -2520,12 +2686,13 @@ function renderSpend() {
 }
 
 function shareList() {
-  const lines = [
-    ...shoppingAuto().map((p) => { const d = [p.brand, packLabel(entryOf(p))].filter(Boolean).join(', '); return `• ${p.name}${d ? ` (${d})` : ''}: ${fmtNum(toBuy(p))} ${p.unit}`; }),
-    ...state.shopping.map((s) => { const d = shopInfo(s).detail.replace(' · ', ', '); return `• ${s.name}${d ? ` (${d})` : ''}${Number(s.quantity) > 1 || s.unit !== 'u' ? `: ${fmtNum(s.quantity)} ${s.unit}` : ''}`; }),
-  ];
-  if (!lines.length) return toast('La lista está vacía.');
-  const text = `Lista de compras\n${lines.join('\n')}`;
+  const groups = shoppingGroups();
+  if (!groups.length) return toast('La lista está vacía.');
+  const line = ({ s, name, quantity, unit }) => {
+    const d = shopInfo(s).detail.replace(' · ', ', ');
+    return `• ${name}${d ? ` (${d})` : ''}${quantity > 1 || unit !== 'u' ? `: ${fmtNum(quantity)} ${unit}` : ''}`;
+  };
+  const text = `Lista de compras\n${groups.map(([t, l]) => `${groups.length > 1 ? `\n*${t}*\n` : ''}${l.map(line).join('\n')}`).join('\n')}`;
   if (navigator.share) navigator.share({ title: 'Lista de compras', text }).catch(() => {});
   else copyText(text, 'Lista copiada: pegala en WhatsApp.');
 }
@@ -2610,6 +2777,12 @@ function renderSettings() {
     group('Cuenta', [
       setting(state.user.name, state.user.email, h('button', { class: 'btn', onclick: () => be.signOut() }, icon('logout', 16), 'Cerrar sesión')),
       setting('Exportar inventario', 'Planilla para Excel o Google Sheets.', h('button', { class: 'btn', onclick: exportCSV }, icon('download', 16), 'Exportar')),
+    ]),
+    group('Copia de seguridad', [
+      setting('Guardar una copia', 'Un archivo con todo: despensa, productos, secciones, compras, lista y fotos.',
+        h('button', { class: 'btn', onclick: (e) => saveBackup(e.currentTarget) }, icon('download', 16), 'Guardar')),
+      setting('Restaurar una copia', 'Reemplaza lo que hay por lo del archivo, para los dos.',
+        h('label', { class: 'btn' }, 'Elegir archivo', h('input', { type: 'file', accept: '.json,application/json', hidden: true, onchange: restoreBackup }))),
     ]),
     // Avanzado: lo que cambia de despensa, plegado para no tocarlo sin querer.
     h('details', { class: 'group advanced', open: !!state.advOpen, ontoggle: (e) => { state.advOpen = e.target.open; } },
@@ -2738,9 +2911,100 @@ function exportCSV() {
       : k === 'section' ? sectionOf(p.name)
       : k === 'pack' ? packLabel(entryOf(p)) : p[k])).join(';'));
   const csv = '﻿' + [cols.map((c) => c[1]).join(';'), ...rows].join('\r\n');
-  const a = h('a', { href: URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' })), download: `despensa-${toISO(new Date())}.csv` });
+  download(`despensa-${toISO(new Date())}.csv`, csv, 'text/csv;charset=utf-8');
+}
+
+/* =========================================================================
+   Copia de seguridad: un archivo JSON con todo lo de la despensa (menos integrantes y código).
+   ========================================================================= */
+const BACKUP_HOUSEHOLD = ['name', 'settings', 'catalog', 'sections', 'art'];
+const BACKUP_LISTS = ['products', 'shopping', 'purchases'];
+
+function download(name, text, type) {
+  const a = h('a', { href: URL.createObjectURL(new Blob([text], { type })), download: name });
   a.click();
-  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+}
+
+/** Arma y baja la copia. Devuelve cuántas fotos grandes no se pudieron leer. */
+async function saveBackup(btn) {
+  if (!state.loaded || !state.household) { toast('Esperá a que termine de cargar.'); return null; }
+  if (btn) btn.disabled = true;
+  try {
+    const byId = (list) => Object.fromEntries(list.map(({ id, ...x }) => [id, x]));
+    const data = { app: 'despensa', version: 1, at: new Date().toISOString(), household: {}, thumbs: Object.fromEntries(state.thumbs), photos: {} };
+    for (const k of BACKUP_HOUSEHOLD) if (state.household[k] !== undefined) data.household[k] = state.household[k];
+    for (const k of BACKUP_LISTS) data[k] = byId(state[k]);
+    let missing = 0;
+    await Promise.all([...state.thumbs.keys()].map(async (key) => {
+      try { const p = await be.get(state.hid, 'photos', key); if (p?.d) data.photos[key] = p.d; } catch { missing++; }
+    }));
+    download(`despensa-copia-${toISO(new Date())}.json`, JSON.stringify(data), 'application/json');
+    toast(missing ? `Copia guardada, pero sin ${missing} foto${missing > 1 ? 's' : ''} en grande (no hay conexión).` : 'Copia guardada');
+    return missing;
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+/** Revisa el archivo y deja solo lo que la app conoce. null si no es una copia válida. */
+function readBackup(text) {
+  let d;
+  try { d = JSON.parse(text); } catch { return null; }
+  const obj = (x) => !!x && typeof x === 'object' && !Array.isArray(x);
+  if (d?.app !== 'despensa' || d.version !== 1 || !obj(d.household) || !BACKUP_LISTS.every((k) => obj(d[k]))) return null;
+  const okId = (id) => /^[\w-]{1,400}$/.test(id) && !/^__.*__$/.test(id);
+  const pick = (map, ok) => Object.fromEntries(Object.entries(obj(map) ? map : {}).filter(([id, x]) => okId(id) && ok(x)));
+  const image = (max) => (x) => typeof x === 'string' && x.startsWith('data:image/') && x.length < max;
+  const named = (x) => obj(x) && typeof x.name === 'string' && !!x.name.trim();
+  const hh = d.household;
+  const settings = { ...DEFAULT_SETTINGS, ...(obj(hh.settings) ? hh.settings : {}), minDefaultV2: true };
+  for (const k of ['categories', 'locations']) if (!Array.isArray(settings[k]) || !settings[k].length || !settings[k].every((x) => typeof x === 'string')) settings[k] = DEFAULT_SETTINGS[k];
+  return {
+    at: d.at,
+    household: {
+      name: typeof hh.name === 'string' && hh.name ? hh.name : 'Nuestra despensa', settings,
+      catalog: pick(hh.catalog, named), sections: pick(hh.sections, (x) => typeof x === 'string'), art: pick(hh.art, (x) => typeof x === 'string'),
+    },
+    products: pick(d.products, (x) => named(x) && Number.isFinite(Number(x.quantity))),
+    shopping: pick(d.shopping, named), purchases: pick(d.purchases, named),
+    thumbs: pick(d.thumbs, image(60000)), photos: pick(d.photos, image(700000)),
+  };
+}
+
+async function restoreBackup(e) {
+  const file = e.target.files?.[0];
+  e.target.value = '';
+  if (!file) return;
+  if (!state.loaded || !state.household) return toast('Esperá a que termine de cargar.');
+  if (!be.demo && !navigator.onLine) return toast('Para restaurar hace falta conexión.');
+  const data = readBackup(await file.text());
+  if (!data) return toast('Ese archivo no es una copia de Despensa.');
+  const count = (x) => Object.keys(x).length;
+  const when = data.at && !Number.isNaN(Date.parse(data.at)) ? new Date(data.at).toLocaleString('es-AR', { dateStyle: 'short', timeStyle: 'short', hourCycle: 'h23' }) : 'sin fecha';
+  if (!await ask({
+    title: '¿Restaurar esta copia?', ok: 'Restaurar', danger: true,
+    text: `Copia del ${when}. Todo lo de ahora se reemplaza, también para los demás. Antes se baja una copia de lo que hay hoy, por si querés volver.`,
+    list: [
+      `En la despensa: ${count(data.products)} (ahora ${state.products.length})`, `Productos, marcas y envases: ${count(data.household.catalog)} (ahora ${catalog().length})`,
+      `Compras registradas: ${count(data.purchases)} (ahora ${state.purchases.length})`, `Lista de compras: ${count(data.shopping)} (ahora ${state.shopping.length})`,
+      `Fotos: ${count(data.thumbs)} (ahora ${state.thumbs.size})`,
+    ],
+  })) return;
+  const missing = await saveBackup();
+  if (missing && !await ask({ title: 'La copia de ahora quedó incompleta', text: `No se pudieron leer ${missing} fotos en grande. ¿Restaurar igual?`, ok: 'Restaurar igual', danger: true })) return;
+
+  be.updateHousehold(state.hid, data.household);
+  for (const k of BACKUP_LISTS) {
+    const old = state[k].map((x) => x.id);
+    for (const id of old) if (!(id in data[k])) be.remove(state.hid, k, id);
+    for (const [id, x] of Object.entries(data[k])) be.set(state.hid, k, id, x);
+  }
+  for (const key of [...state.thumbs.keys()]) if (!(key in data.thumbs)) removePhoto(key);
+  const at = Date.now();
+  for (const [key, t] of Object.entries(data.thumbs)) be.set(state.hid, 'thumbs', key, { t, at });
+  for (const [key, d] of Object.entries(data.photos)) be.set(state.hid, 'photos', key, { d, at });
+  toast('Copia restaurada');
 }
 
 /* =========================================================================
