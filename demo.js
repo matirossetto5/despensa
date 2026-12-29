@@ -2,7 +2,7 @@
 // Se abre con ?demo (ej: http://localhost:8080/?demo). Sirve para probar la app sin configurar nada.
 import { DEFAULT_SETTINGS } from './config.js';
 
-const KEY = 'despensa-demo-v6';
+const KEY = 'despensa-demo-v7';
 const norm = (s) => (s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
 const iso = (d) => { const t = new Date(); t.setDate(t.getDate() + d); return t.toISOString().slice(0, 10); };
 const ago = (h) => Date.now() - h * 3600e3;
@@ -20,6 +20,10 @@ function seed() {
     ['Detergente', 'Magistral', 'Limpieza', 'Lavadero', 0, 'u', 1, null, 'Ana', 12],
     ['Jabón en polvo', 'Ala', 'Limpieza', 'Lavadero', 1, 'kg', 1, null, 'Vos', 40],
     ['Papel higiénico', 'Higienol', 'Higiene', 'Baño', 8, 'u', 4, null, 'Ana', 20],
+    ['Fideos dedalitos', 'Arcor', 'Almacén', 'Alacena', 1, 'u', 0, null, 'Vos', 55],
+    ['Fideos ramen', '', 'Almacén', 'Alacena', 200, 'g', 0, null, 'Ana', 56],
+    ['Aderezos', 'Mostaza Natura', 'Almacén', 'Alacena', 1, 'u', 0, null, 'Ana', 57],
+    ['Aderezos', 'Mayonesa Hellmans Liviana', 'Almacén', 'Alacena', 3, 'u', 0, null, 'Ana', 58],
     ['Lentejas', '', 'Almacén', 'Alacena', 1.5, 'kg', 0.5, null, 'Vos', 60],
   ].forEach(([name, brand, category, location, quantity, unit, minStock, expiry, by, h], i) => {
     products['p' + i] = {

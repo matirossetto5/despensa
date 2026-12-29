@@ -28,6 +28,8 @@ const round = (n) => Math.round(n * 1000) / 1000;
 const num = (s) => { const n = parseFloat(String(s).replace(',', '.')); return Number.isFinite(n) ? n : 0; };
 const fmtNum = (n) => Number(n).toLocaleString('es-AR', { maximumFractionDigits: 2 });
 const norm = (s) => (s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().trim();
+/** Todas las palabras buscadas están, en cualquier orden. */
+const matches = (text, q) => { const t = norm(text).replace(/(\d),(\d)/g, '$1.$2'); return norm(q).replace(/(\d),(\d)/g, '$1.$2').split(/\s+/).every((w) => t.includes(w)); };
 const toISO = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 const addDaysISO = (n) => { const d = new Date(); d.setDate(d.getDate() + n); return toISO(d); };
 const fmtDate = (iso) => { const [y, m, d] = iso.split('-'); return `${d}/${m}/${y.slice(2)}`; };
@@ -50,14 +52,22 @@ function timeAgo(ts) {
   return new Date(ts).toLocaleDateString('es-AR');
 }
 
+const toastEl = $('#toast');
 let toastTimer;
-function toast(msg, actionLabel, onAction) {
-  const t = $('#toast');
+/** Aviso abajo. actions: pares etiqueta, función (hasta dos). */
+function toast(msg, ...actions) {
+  const t = toastEl;
   t.replaceChildren(h('span', {}, msg));
-  if (actionLabel) t.append(h('button', { onclick: () => { t.hidden = true; onAction(); } }, actionLabel));
+  for (let i = 0; i < actions.length; i += 2) {
+    if (actions[i]) t.append(h('button', { type: 'button', onclick: () => { t.hidden = true; actions[i + 1](); } }, actions[i]));
+  }
+  // Con una ventana abierta el aviso va adentro (si no, queda tapado y no se puede tocar).
+  const host = $$('dialog[open]').pop();
+  (host || document.body).append(t);
+  host?.addEventListener('close', () => { if (host.contains(t)) document.body.append(t); }, { once: true });
   t.hidden = false;
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => { t.hidden = true; }, actionLabel ? 5000 : 2600);
+  toastTimer = setTimeout(() => { t.hidden = true; }, actions[0] ? 6000 : 2600);
 }
 
 /**
@@ -113,6 +123,7 @@ const state = {
   cbrand: '',           // Productos: filtro por marca
   csort: localStorage.getItem('csort') || 'category',
   sort: localStorage.getItem('sort') || 'location',
+  collapsed: new Set(JSON.parse(localStorage.getItem('collapsed') || '[]')), // secciones plegadas
   editing: null,
   pendingName: null,
 };
@@ -124,7 +135,7 @@ const isOut = (p) => Number(p.quantity) <= 0;
 /** Queda poco (pero algo queda): pasa solo a compras. Los agotados no: se mandan a mano. */
 const isLow = (p) => Number(p.minStock) > 0 && !isOut(p) && Number(p.quantity) < Number(p.minStock);
 /** Ya está en la lista de compras (agregado a mano o desde un agotado). */
-const inList = (p) => state.shopping.some((s) => s.productId === p.id);
+const inList = (p) => state.shopping.some((s) => s.productId === p.id || s.key === keyOf(p));
 const isExpired = (p) => { const d = daysUntil(p.expiry); return d != null && d < 0 && !isOut(p); };
 const isSoon = (p) => { const d = daysUntil(p.expiry); return d != null && d >= 0 && d <= S().expiryWarnDays && !isOut(p); };
 
@@ -660,11 +671,12 @@ function renderInventory() {
     h('div', { class: 'summary', id: 'inv-summary' }),
     h('div', { class: 'searchbar' },
       h('label', { class: 'search' }, icon('search', 18),
-        h('input', { type: 'search', placeholder: 'Buscar', 'aria-label': 'Buscar por nombre o marca', value: state.q, oninput: (e) => { state.q = e.target.value; renderInventory(); } })),
+        h('input', { type: 'search', placeholder: 'Buscar', 'aria-label': 'Buscar por nombre, marca, envase o sección', value: state.q, oninput: (e) => { state.q = e.target.value; renderInventory(); } })),
       h('select', { class: 'sort', 'aria-label': 'Ordenar', onchange: (e) => { state.sort = e.target.value; localStorage.setItem('sort', state.sort); renderInventory(); } },
         [['location', 'Por ubicación'], ['category', 'Por categoría'], ['expiry', 'Por vencimiento'], ['name', 'Por nombre'], ['recent', 'Recientes']]
           .map(([v, t]) => h('option', { value: v, selected: v === state.sort }, t)))),
     h('div', { class: 'chips', id: 'inv-chips' }),
+    h('div', { id: 'inv-fix' }),
     h('div', { id: 'inv-list' }),
   ]);
 
@@ -696,6 +708,12 @@ function renderInventory() {
         'Abiertos ', h('span', { class: 'muted' }, nOpen)));
   }
 
+  const foldAll = foldAllChip();
+  if (foldAll && !['expiry', 'recent'].includes(state.sort)) $('#inv-chips').append(h('span', { class: 'chip-sep' }), foldAll);
+
+  // Todavía no se usan secciones: se ofrece ordenar todo de una vez.
+  $('#inv-fix').replaceChildren(...(state.loaded && offerSections() ? [sectionsBox()] : []));
+
   const list = $('#inv-list');
   if (!state.loaded) { list.replaceChildren(h('div', { class: 'empty' }, h('p', {}, 'Cargando…'))); return; }
   if (!state.products.length) {
@@ -713,7 +731,7 @@ function renderInventory() {
       h('button', { class: 'link', onclick: clearFilters }, 'Quitar filtros')));
     return;
   }
-  list.replaceChildren(...groupProducts(items).map(([title, g]) => group(title, inventoryRows(g), title ? String(g.length) : null)));
+  list.replaceChildren(...groupProducts(items).map(([title, g]) => group(title, inventoryRows(g, state.sort === 'location' ? title : state.loc), title ? String(g.length) : null)));
 }
 
 function clearFilters() {
@@ -728,7 +746,7 @@ const atLoc = (p, l) => p.location === l || (isOpen(p) && p.open.loc === l);
 function filterProducts() {
   const q = norm(state.q);
   return state.products.filter((p) =>
-    (!q || norm(p.name).includes(q) || norm(p.brand).includes(q)) &&
+    (!q || matches(`${p.name} ${p.brand || ''} ${packLabel(entryOf(p))} ${sectionOf(p.name)}`, q)) &&
     (!state.loc || atLoc(p, state.loc)) &&
     (state.status === 'all' ||
       (state.status === 'open' && isOpen(p)) ||
@@ -742,8 +760,9 @@ function groupProducts(items) {
   const sort = state.status === 'soon' || state.status === 'expired' ? 'expiry' : state.sort;
   if (sort === 'location' || sort === 'category') {
     const order = sort === 'location' ? S().locations : S().categories;
-    const keys = [...new Set([...order, ...items.map((p) => p[sort])])];
-    return keys.map((k) => [k, items.filter((p) => p[sort] === k).sort(byName)]).filter(([, g]) => g.length);
+    const of = new Map(items.map((p) => [p, sort === 'category' && sectionOf(p.name) ? shownCategory(p.name) : p[sort]]));
+    const keys = [...new Set([...order, ...of.values()])];
+    return keys.map((k) => [k, items.filter((p) => of.get(p) === k).sort(byName)]).filter(([, g]) => g.length);
   }
   const cmp = {
     expiry: (a, b) => (a.expiry || '9999').localeCompare(b.expiry || '9999') || byName(a, b),
@@ -753,8 +772,12 @@ function groupProducts(items) {
   return [[null, [...items].sort(cmp)]];
 }
 
-/** Fila de la despensa. variant: dentro de un producto con varias marcas (título = marca). */
-function productRow(p, { variant = false } = {}) {
+/**
+ * Fila de la despensa. variant: dentro de un producto con varias marcas (título = marca).
+ * section: dentro de una sección (título = tipo, sin repetir la sección).
+ * deep: marca de un tipo que ya está dentro de una sección. sameBrand: misma marca que la fila de arriba.
+ */
+function productRow(p, { variant = false, section = '', deep = false, sameBrand = false } = {}) {
   const d = daysUntil(p.expiry);
   const warnDays = S().expiryWarnDays;
   const tags = [];
@@ -775,19 +798,20 @@ function productRow(p, { variant = false } = {}) {
   const dated = lots.filter((l) => l.e);
   const where = state.sort === 'location' || state.loc ? null : p.location;
   const dl = daysLeft(p);
-  const pres = isBulk(p) ? 'A granel' : entryOf(p)?.size;
+  // Entre las marcas de un tipo se ve el envase completo (lata, botella…): es lo que las distingue.
+  const pres = isBulk(p) ? 'A granel' : variant ? packLabel(entryOf(p)) : entryOf(p)?.size;
   const sub = [
-    variant ? pres : [p.brand, pres].filter(Boolean).join(' '), where,
+    variant || (section && titleInSection(p, section) === p.brand) ? pres : [p.brand, pres].filter(Boolean).join(' '), where,
     isOpen(p) && p.open.loc ? `abierto en ${p.open.loc}` : null,
     p.expiry && d > warnDays ? `vence ${fmtDate(p.expiry)}` : null,
     dated.length > 1 ? `${lots.length} tandas` : null,
     dl != null && dl > 5 ? `alcanza ~${dl} d` : null,
   ].filter(Boolean).join(' · ');
   const label = [p.name, variant ? p.brand : null].filter(Boolean).join(' ');
-  return h('div', { class: `row${isOut(p) ? ' out' : ''}${variant ? ' variant' : ''}` },
+  return h('div', { class: `row${isOut(p) ? ' out' : ''}${variant || section ? ' variant' : ''}${deep ? ' deep' : ''}${sameBrand ? ' same-brand' : ''}` },
     thumbEl(p, { slot: variant, onEmpty: () => (variant && entryOf(p) ? openProductEditor(entryOf(p)) : openEditor(p)) }),
     h('button', { class: 'row-main', 'aria-label': `Editar ${label}`, onclick: () => openEditor(p) },
-      h('div', { class: 'row-title' }, variant ? p.brand || 'Sin marca' : p.name),
+      h('div', { class: 'row-title' }, variant ? p.brand || 'Sin marca' : section ? titleInSection(p, section) : p.name),
       sub ? h('div', { class: 'row-sub' }, sub) : null,
       tags.length ? h('div', { class: 'row-tags' }, tags.map(([tone, t]) => h('span', { class: `tag ${tone}` }, t))) : null),
     isOut(p)
@@ -804,31 +828,86 @@ function productRow(p, { variant = false } = {}) {
 }
 
 /**
- * Filas de un grupo de la despensa: las marcas de un mismo producto van juntas (como en
- * Productos) y los agotados, al final. Por vencimiento o recientes se respeta ese orden.
+ * Filas de un grupo de la despensa: los productos de una misma sección van juntos, igual que
+ * las marcas de un mismo producto, y los agotados, al final. Por vencimiento o recientes se respeta ese orden.
  */
-function inventoryRows(items) {
+function inventoryRows(items, place = '') {
   const outLast = (list) => [...list.filter((p) => !isOut(p)), ...list.filter(isOut)];
   const sort = state.status === 'soon' || state.status === 'expired' ? 'expiry' : state.sort;
   if (sort === 'expiry' || sort === 'recent') return outLast(items).map((p) => productRow(p));
   const fams = new Map();
   for (const p of items) { const n = norm(p.name); if (!fams.has(n)) fams.set(n, []); fams.get(n).push(p); }
-  const list = [...fams.values()].map(outLast);
   const done = (f) => f.every(isOut);
-  return [...list.filter((f) => !done(f)), ...list.filter(done)].flatMap((f) => {
-    if (f.length === 1) return [productRow(f[0])];
-    const brands = new Set(f.map((p) => norm(p.brand))).size;
-    const summary = stockSummaryOf(f);
+  const isOpenSec = (s) => !!state.q || !state.collapsed.has(norm(s));
+  const head = (title, category, sub, list, cls = 'family', name = title) => {
+    const summary = stockSummaryOf(list);
+    // Si hay más en otra ubicación (o el filtro deja algo afuera), no es el total.
+    const all = state.products.filter((p) => (norm(p.name) === norm(name) && cls !== 'section') || (cls === 'section' && sectionOf(p.name) === title));
+    const scope = stockSummaryOf(all) === summary ? 'en total' : place ? `en ${place}` : 'en esta vista';
+    return h('div', { class: `row ${cls === 'section' ? 'family' : cls}${done(list) ? ' out' : ''}` },
+      artEl(name, category),
+      cls === 'section'
+        ? foldButton(title, isOpenSec(title), h('div', { class: 'row-title' }, title), h('div', { class: 'row-sub' }, sub),
+          isOpenSec(title) ? null : hiddenAlerts(list))
+        : h('div', { class: 'row-main' },
+          h('div', { class: 'row-title' }, title),
+          h('div', { class: 'row-sub' }, sub)),
+      h('div', { class: 'stock' }, h('b', {}, summary || 'Agotado'), summary ? scope : null));
+  };
+  const outLastFams = (list) => [...list.filter((f) => !done(f)), ...list.filter(done)];
+  // Las marcas de un tipo, con los envases de cada una juntos.
+  const brandRows = (f, opts) => outLast([...f].sort((a, b) => (a.brand || '').localeCompare(b.brand || '', 'es')))
+    .map((p, i, l) => productRow(p, { variant: true, sameBrand: i > 0 && norm(l[i - 1].brand) === norm(p.brand) && isOut(l[i - 1]) === isOut(p), ...opts }));
+  const brandsText = (f) => {
+    const n = new Set(f.map((p) => norm(p.brand))).size;
+    return n > 1 ? `${n} marcas` : [f[0].brand, `${f.length} envases`].filter(Boolean).join(' · ');
+  };
+  const blocks = sectionBlocks([...fams.values()], (f) => f[0].name);
+  const out = (b) => b.fams.every(done);
+  return [...blocks.filter((b) => !out(b)), ...blocks.filter(out)].flatMap(({ section, fams: fs }) => {
+    if (!section) {
+      const f = fs[0];
+      if (f.length === 1) return [productRow(f[0])];
+      const sec = sectionOf(f[0].name);
+      return [head(f[0].name, f[0].category, (sec && norm(sec) !== norm(f[0].name) ? `${sec} · ` : '') + brandsText(f), f), ...brandRows(f)];
+    }
+    // Sección → tipo → marca → envase. Un tipo con una sola marca y envase va en una fila.
     return [
-      h('div', { class: `row family${done(f) ? ' out' : ''}` },
-        artEl(f[0].name, f[0].category),
-        h('div', { class: 'row-main' },
-          h('div', { class: 'row-title' }, f[0].name),
-          h('div', { class: 'row-sub' }, brands > 1 ? `${brands} marcas` : `${f.length} presentaciones`)),
-        h('div', { class: 'stock' }, h('b', {}, summary || 'Agotado'), summary ? 'en total' : null)),
-      ...f.map((p) => productRow(p, { variant: true })),
+      head(section, fs[0][0].category, `${fs.length} tipos`, fs.flat(), 'section'),
+      ...(isOpenSec(section) ? outLastFams(fs) : []).flatMap((f) => {
+        const { name, category } = f[0];
+        if (f.length === 1) return [productRow(f[0], { section })];
+        if (norm(name) === norm(section)) return brandRows(f);
+        return [head(nameInSection(name, section), category, brandsText(f), f, 'family variant', name), ...brandRows(f, { deep: true })];
+      }),
     ];
   });
+}
+
+/** Encabezado que pliega o despliega una sección (se recuerda en este dispositivo). */
+function foldButton(section, open, ...kids) {
+  return h('button', { class: `row-main fold${open ? ' open' : ''}`, 'aria-expanded': String(open), 'aria-label': `${open ? 'Plegar' : 'Desplegar'} ${section}`, onclick: () => foldSections([section], open) },
+    h('span', { class: 'fold-icon', 'aria-hidden': 'true' }, icon('chevronRight', 16)), h('div', {}, kids));
+}
+
+function foldSections(list, fold) {
+  for (const s of list) state.collapsed[fold ? 'add' : 'delete'](norm(s));
+  localStorage.setItem('collapsed', JSON.stringify([...state.collapsed]));
+  render();
+}
+
+/** Botón para plegar o desplegar todas las secciones. */
+function foldAllChip() {
+  const all = sectionsInUse();
+  if (!all.length) return null;
+  const fold = all.some((s) => !state.collapsed.has(norm(s)));
+  return h('button', { class: 'chip', onclick: () => foldSections(all, fold) }, fold ? 'Plegar todo' : 'Desplegar todo');
+}
+
+/** Con la sección plegada se siguen viendo los avisos de lo que hay adentro. */
+function hiddenAlerts(list) {
+  const n = [['danger', list.filter(isExpired).length, 'vencido'], ['warn', list.filter(isSoon).length, 'por vencer'], ['warn', list.filter(isLow).length, 'para reponer']].filter(([, k]) => k);
+  return n.length ? h('div', { class: 'row-tags' }, n.map(([tone, k, t]) => h('span', { class: `tag ${tone}` }, `${k} ${t}${t === 'vencido' && k > 1 ? 's' : ''}`))) : null;
 }
 
 /** Total de varios ítems de la despensa: "3 pack + 1 u". */
@@ -867,7 +946,8 @@ function renderCatalog() {
   const withBulk = all.filter((c) => BULK_RE.test(c.brand || ''));
   // Productos con marcas en distintas categorías (la categoría es del producto, no de cada marca).
   const mixed = familiesOf(all).filter((f) => new Set(f.map((c) => c.category || 'Otros')).size > 1);
-  $('#cat-fix').replaceChildren(...(withOpen.length && !brandsView ? [h('div', { class: 'fix-box' },
+  $('#cat-fix').replaceChildren(...(offerSections() && !brandsView ? [sectionsBox()] : []),
+  ...(withOpen.length && !brandsView ? [h('div', { class: 'fix-box' },
     h('div', {},
       h('b', {}, `${withOpen.length} producto${withOpen.length > 1 ? 's tienen' : ' tiene'} “abierto” en la marca`),
       h('small', {}, 'Ahora eso se marca en la despensa con “Lo abrí”. Se limpia la marca y queda marcado como abierto.')),
@@ -919,10 +999,13 @@ function renderCatalog() {
     chips.unshift(h('button', { class: 'chip active', 'aria-label': 'Quitar filtro de marca', onclick: () => { state.cbrand = ''; renderCatalog(); } },
       state.cbrand === NO_BRAND ? 'Sin marca' : state.cbrand, ' ', icon('x', 13)), h('span', { class: 'chip-sep' }));
   }
+  chips.push(h('span', { class: 'chip-sep' }), h('button', { class: 'chip', onclick: openSections }, icon('sort', 13), ' Secciones'));
+  const foldAll = foldAllChip();
+  if (foldAll && ['category', 'name'].includes(state.csort)) chips.push(foldAll);
   $('#cat-chips').replaceChildren(...chips);
 
   const q = norm(state.cq);
-  const items = pool.filter((c) => (!q || norm(`${c.name} ${c.brand} ${packLabel(c)} ${c.notes || ''}`).includes(q)) && pass[state.cfilter || ''](c));
+  const items = pool.filter((c) => (!q || matches(`${c.name} ${c.brand || ''} ${packLabel(c)} ${c.notes || ''} ${sectionOf(c.name)}`, q)) && pass[state.cfilter || ''](c));
   if (!items.length) {
     list.replaceChildren(h('div', { class: 'empty' }, icon('search', 36), h('p', {}, 'Ningún producto coincide.'),
       h('div', { class: 'inline', style: 'justify-content:center;margin-top:12px' },
@@ -933,11 +1016,14 @@ function renderCatalog() {
 
   // Producto → sus marcas y presentaciones, todas juntas (aunque alguna tenga otra categoría).
   const byName = (a, b) => a[0].name.localeCompare(b[0].name, 'es');
-  const rows = (fams) => fams.flatMap(familyRows);
+  // Las de una misma sección van juntas (salvo por más comprados o recientes, que respetan ese orden).
+  const rows = (fams) => sectionBlocks(fams, (f) => f[0].name).flatMap(({ section, fams: fs }) => (section
+    ? [sectionBand(section, fs.length, q || !state.collapsed.has(norm(section))), ...(q || !state.collapsed.has(norm(section)) ? fs : []).flatMap((f) => familyRows(f, section)).map((el) => { el.classList.add('in-section'); return el; })]
+    : fs.flatMap((f) => familyRows(f))));
   const sort = state.csort;
   if (sort === 'category') {
     const fams = familiesOf(items);
-    const catOf = new Map(fams.map((f) => [f, familyCategory(siblingsOf(f[0].name))]));
+    const catOf = new Map(fams.map((f) => [f, shownCategory(f[0].name)]));
     const cats = [...new Set([...S().categories, ...catOf.values()])];
     list.replaceChildren(...cats
       .map((cat) => [cat, fams.filter((f) => catOf.get(f) === cat).sort(byName)])
@@ -951,7 +1037,7 @@ function renderCatalog() {
     recent: (f) => -Math.max(...f.map((c) => c.lastUsed || c.since || 0)),
   }[sort];
   const fams = familiesOf(items).sort((a, b) => (score ? score(a) - score(b) : 0) || byName(a, b));
-  list.replaceChildren(group(null, rows(fams)));
+  list.replaceChildren(group(null, score ? fams.flatMap((f) => familyRows(f)) : rows(fams)));
 }
 
 const NO_BRAND = '\u0000';
@@ -996,16 +1082,17 @@ function stockCell(c) {
     : h('button', { class: 'btn', 'aria-label': `Agregar ${label} a la despensa`, onclick: () => pickProduct(c) }, icon('plus', 16), 'Despensa');
 }
 
-/** Un producto: arriba el producto, abajo cada marca y presentación. */
-function familyRows(f) {
+/** Un producto: arriba el producto, abajo cada marca y presentación. section: si ya está dentro de esa sección. */
+function familyRows(f, section = '') {
   const head = f[0];
   const all = siblingsOf(head.name);
   const nBrands = new Set(all.map((c) => norm(c.brand))).size;
   const nPres = all.length;
   const summary = stockSummary(all);
-  const sub = nBrands > 1
+  const sec = section ? '' : sectionOf(head.name);
+  const sub = (sec && norm(sec) !== norm(head.name) ? `${sec} · ` : '') + (nBrands > 1
     ? `${nBrands} marcas${nPres > nBrands ? ` · ${nPres} presentaciones` : ''}`
-    : nPres > 1 ? `1 marca · ${nPres} presentaciones` : '1 marca';
+    : nPres > 1 ? `1 marca · ${nPres} presentaciones` : '1 marca');
   const add = () => openProductEditor(null, {
     name: head.name, category: familyCategory(all), unit: head.unit, location: head.location,
   }, `Otra marca o presentación de ${head.name}.`);
@@ -1050,6 +1137,7 @@ function openFamily(name) {
   const nameIn = h('input', { name: 'name', value: head.name, autocomplete: 'off', required: true });
   const catSel = h('select', { name: 'category' });
   fillSelect(catSel, S().categories, category);
+  const secIn = sectionInput(sectionOf(head.name));
   let art = artEl(head.name, category);
   const refreshArt = () => { const n = artEl(head.name, catSel.value); n.onclick = pickHere; art.replaceWith(n); art = n; };
   const pickHere = () => pickArt(head.name, catSel.value, refreshArt);
@@ -1087,8 +1175,12 @@ function openFamily(name) {
       for (const c of list) rekeyProduct(c.key, { name: next, category: cat });
     }
     const target = others.length ? others[0].name : next;
+    // Al unirse con otro producto queda la sección de ese, salvo que se haya escrito una.
+    const sec = sectionName(secIn.value);
+    const moved = sec !== sectionOf(target) && !(others.length && sec === sectionOf(head.name));
+    if (moved) setSections({ [target]: sec });
     const n = setFamilyCategory(siblingsOf(target), cat);
-    toast(others.length ? `Unido con ${target}` : renamed ? `Ahora se llama ${target}` : n ? `Categoría: ${cat}` : 'Sin cambios');
+    toast(others.length ? `Unido con ${target}` : renamed ? `Ahora se llama ${target}` : n ? `Categoría: ${cat}` : moved ? (sec ? `Sección: ${sec}` : 'Sin sección') : 'Sin cambios');
   };
 
   const remove = async () => {
@@ -1111,6 +1203,7 @@ function openFamily(name) {
     h('div', { class: 'family-top' }, art,
       h('label', { class: 'field' }, 'Nombre', nameIn)),
     h('label', { class: 'field' }, 'Categoría (de todas sus marcas)', catSel),
+    h('label', { class: 'field' }, 'Sección', secIn),
     h('div', { class: 'field' }, `Marcas y presentaciones (${list.length})`,
       h('div', { class: 'pick-list' }, ...list.map(variantRow))),
     h('button', { type: 'button', class: 'link small', onclick: go(() => openProductEditor(null, {
@@ -1175,7 +1268,7 @@ function brandList(all) {
 function renderBrands(all) {
   $('#cat-chips').replaceChildren();
   const q = norm(state.cq);
-  const brands = brandList(all).filter((b) => !q || norm(b.brand).includes(q));
+  const brands = brandList(all).filter((b) => !q || matches(b.brand, q));
   const noBrand = all.filter((c) => !c.brand);
   const list = $('#cat-list');
   if (!brands.length && !(noBrand.length && !q)) {
@@ -1279,10 +1372,22 @@ function rekeyProduct(oldKey, data, { markOpen = false, photo = true, strict = f
   const target = key !== oldKey ? cat[key] : null;
   const inv = stockOf(oldKey);
   const tInv = target ? stockOf(key) : null;
-  if (inv && tInv && inv.id !== tInv.id && inv.unit !== tInv.unit) {
-    toast(`No se pudo unir ${name}: uno se cuenta en ${inv.unit} y el otro en ${tInv.unit}.`);
-    return null;
+  // Al unir manda la unidad de la otra ficha; si no se puede convertir, la de la que tiene stock.
+  // Con data.unit (a granel) la cantidad ya se toma en esa unidad.
+  const src = inv && data.unit ? { ...inv, unit: data.unit } : inv;
+  let conv = null;
+  let unit = target ? (tInv || target).unit : null;
+  if (target && src && src.unit !== unit) {
+    const factor = unitFactor(src.unit, unit);
+    if (factor) conv = convertPatch(src, unit, factor);
+    else if (isOut(src)) conv = { unit, lots: [], quantity: 0, expiry: null, useLog: [] };
+    else if (!tInv || isOut(tInv)) unit = src.unit;
+    else {
+      toast(`No se pudo unir ${name}: uno se cuenta en ${unitPlural(src.unit)} y el otro en ${unitPlural(tInv.unit)}.`);
+      return null;
+    }
   }
+  const stock = inv && { ...inv, ...conv };
 
   let entry;
   const patch = {};
@@ -1295,6 +1400,7 @@ function rekeyProduct(oldKey, data, { markOpen = false, photo = true, strict = f
       for (const [k, v] of Object.entries(target)) if (v != null && v !== '' && !(k in data)) entry[k] = v;
       entry.name = target.name;
       entry.brand = target.brand;
+      if (unit) entry.unit = unit;
       entry.uses = (target.uses || 0) + (old.uses || 0);
       entry.since = Math.min(target.since || Date.now(), old.since || Date.now());
       entry.lastUsed = Math.max(target.lastUsed || 0, old.lastUsed || 0);
@@ -1309,6 +1415,9 @@ function rekeyProduct(oldKey, data, { markOpen = false, photo = true, strict = f
     if (photo) { if (state.thumbs.has(key)) removePhoto(oldKey); else movePhoto(oldKey, key); }
     state.purchases.filter((x) => x.key === oldKey)
       .forEach((x) => be.update(state.hid, 'purchases', x.id, { name: entry.name, brand: entry.brand, key }));
+    // Anotados en Compras sin estar en la despensa.
+    state.shopping.filter((x) => x.key === oldKey)
+      .forEach((x) => be.update(state.hid, 'shopping', x.id, { name: entry.name, brand: entry.brand, key }));
   }
 
   const openOf = (p) => (markOpen && !isOut(p) ? { at: toISO(new Date(p.updatedAt || Date.now())), loc: null, from: null } : null);
@@ -1317,18 +1426,19 @@ function rekeyProduct(oldKey, data, { markOpen = false, photo = true, strict = f
   fields.ckey = ckeyFor(key, entry.name, entry.brand);
   if (inv && tInv && inv.id !== tInv.id) {
     saveProduct(tInv.id, {
-      ...lotsPatch([...lotsOf(tInv), ...lotsOf(inv)]),
-      useLog: [...(tInv.useLog || []), ...(inv.useLog || [])].sort((a, b) => a[0] - b[0]).slice(-40),
+      ...(unit !== tInv.unit ? { unit } : {}),
+      ...lotsPatch(lotsOf(stock).reduce((acc, l) => addLot(acc, l.q, l.e), lotsOf(tInv))),
+      useLog: [...(unit === tInv.unit ? tInv.useLog || [] : []), ...(stock.useLog || [])].sort((a, b) => a[0] - b[0]).slice(-40),
       open: tInv.open || inv.open || openOf(inv),
     });
-    be.remove(state.hid, 'products', inv.id);
+    removeProduct(inv.id);
     state.shopping.filter((x) => x.productId === inv.id)
-      .forEach((x) => be.update(state.hid, 'shopping', x.id, { productId: tInv.id, name: entry.name }));
+      .forEach((x) => be.update(state.hid, 'shopping', x.id, { productId: tInv.id, name: entry.name, brand: entry.brand, key }));
   } else if (inv) {
     const open = !inv.open && openOf(inv);
-    saveProduct(inv.id, { ...fields, ...(open ? { open } : {}) });
+    saveProduct(inv.id, { ...conv, ...fields, ...(open ? { open } : {}) });
     if (key !== oldKey) state.shopping.filter((x) => x.productId === inv.id)
-      .forEach((x) => be.update(state.hid, 'shopping', x.id, { name: entry.name }));
+      .forEach((x) => be.update(state.hid, 'shopping', x.id, { name: entry.name, brand: entry.brand, key }));
   }
   return key;
 }
@@ -1352,7 +1462,39 @@ function patchNow(patch) {
 }
 
 function saveProduct(id, patch) {
-  be.update(state.hid, 'products', id, { ...patch, updatedAt: Date.now(), updatedBy: state.user.name });
+  const full = { ...patch, updatedAt: Date.now(), updatedBy: state.user.name };
+  // También en la copia local: varios cambios seguidos (unir dos marcas) ven los anteriores.
+  state.products = state.products.map((p) => (p.id === id ? { ...p, ...full } : p));
+  be.update(state.hid, 'products', id, full);
+}
+
+/* ----- Unidades: pasar lo que hay de una a otra ----- */
+const FACTORS = { 'kg>g': 1000, 'g>kg': 0.001, 'l>ml': 1000, 'ml>l': 0.001 };
+/** Por cuánto se multiplica al pasar de una unidad a otra (null si no son del mismo tipo). */
+const unitFactor = (from, to) => (from === to ? 1 : FACTORS[`${from}>${to}`] ?? null);
+
+/** Lo que trae cada envase en esa unidad: "500 g" → 0,5 en kg (null si no se sabe). */
+function sizeIn(size, unit) {
+  const m = /^\s*(\d+(?:[.,]\d+)?)\s*(kg|grs?|g|lts?|l|ml|cc)\.?\s*$/i.exec(size || '');
+  if (!m) return null;
+  const u = m[2].toLowerCase();
+  const k = unitFactor(u === 'kg' ? 'kg' : u.startsWith('g') ? 'g' : u.startsWith('l') ? 'l' : 'ml', unit);
+  return k == null ? null : num(m[1]) * k;
+}
+
+/** Cantidades de un ítem de la despensa pasadas a otra unidad. */
+function convertPatch(p, unit, factor) {
+  const x = (n) => round(Number(n) * factor);
+  return {
+    unit, ...lotsPatch(lotsOf(p).map((l) => ({ q: x(l.q), e: l.e }))),
+    minStock: x(p.minStock || 0), useLog: (p.useLog || []).map(([t, q]) => [t, x(q)]),
+  };
+}
+
+/** Saca un ítem de la despensa (también de la copia local). */
+function removeProduct(id) {
+  state.products = state.products.filter((p) => p.id !== id);
+  be.remove(state.hid, 'products', id);
 }
 
 /* =========================================================================
@@ -1487,7 +1629,7 @@ function catalogByName() {
  */
 function thumbOf(name, brand, key) {
   if (!name) return null;
-  return (key && state.thumbs.get(key)) || state.thumbs.get(catKey(name, brand)) || null;
+  return state.thumbs.get(key || catKey(name, brand)) || null;
 }
 
 /**
@@ -1526,7 +1668,7 @@ function toneOf(p) {
 const BEAN = 'bean'; // grano de café (dibujo propio: no hay emoji)
 const ART_WORDS = [
   ['pasta dental|cepillo', '🪥'], ['papel higienico|servilleta|rollo de cocina', '🧻'], ['dulce de leche|mermelada|miel', '🍯'],
-  ['agua tonica|gaseosa|coca|soda|tonica|sprite|fanta', '🥤'], ['cafe', BEAN], ['yerba|mate(?![a-zñ])', '🧉'], ['te(?![a-zñ])', '🍵'],
+  ['agua tonica|gaseosa|coca|soda|tonica|sprite|fanta|pepsi|7up|lima limon|cola(?![a-zñ])', '🥤'], ['cafe', BEAN], ['yerba|mate(?![a-zñ])', '🧉'], ['te(?![a-zñ])', '🍵'],
   ['leche|yogur', '🥛'], ['queso', '🧀'], ['manteca', '🧈'], ['crema', '🥛'], ['huevo', '🥚'],
   ['harina|trigo|salvado', '🌾'], ['arroz', '🍚'], ['fideo|spaghetti|tallarin|pasta|ravioles|ñoqui', '🍝'],
   ['pan(?:es)?(?![a-zñ])|tostada|pan rallado', '🍞'], ['galletit|galleta|biscochit|bizcochit', '🍪'], ['chocolate|cacao|bombon', '🍫'],
@@ -1538,7 +1680,7 @@ const ART_WORDS = [
   ['zanahoria', '🥕'], ['choclo|maiz|polenta', '🌽'], ['lechuga|espinaca|acelga|verdura', '🥬'], ['palta', '🥑'],
   ['manzana', '🍎'], ['banana', '🍌'], ['limon', '🍋'], ['naranja|mandarina', '🍊'], ['frutilla', '🍓'], ['uvas?(?![a-zñ])|pasas?(?![a-zñ])', '🍇'],
   ['avena|cereal|granola|copos', '🥣'], ['sopa|caldo', '🍲'], ['pizza|prepizza', '🍕'], ['helado', '🍨'],
-  ['mayonesa|ketchup|mostaza|aderezo', '🫙'], ['pimienta|oregano|condimento|especia|pimenton|comino', '🌿'],
+  ['mayonesa|ketchup|kepchup|mostaza|aderezo', '🫙'], ['conserva|palmito', '🥫'], ['infusion', '☕'], ['postre|flan', '🍮'], ['frutos secos|semilla|garrapinada', '🥜'], ['dulces y', '🍯'], ['aguas y', '💧'], ['pimienta|oregano|condimento|especia|pimenton|comino', '🌿'],
   ['cerveza', '🍺'], ['vino', '🍷'], ['jugo', '🧃'], ['agua', '💧'], ['hielo', '🧊'],
   ['jabon', '🧼'], ['esponja|virulana', '🧽'], ['detergente|lavandina|limpiador|suavizante|shampoo|acondicionador|desodorante|cif|lysoform', '🧴'],
 ].map(([w, a]) => [new RegExp(`(^|[^a-zñ])(${w})`), a]);
@@ -1590,6 +1732,377 @@ function pickArt(name, category, onDone) {
       h('button', { type: 'button', class: 'btn primary', onclick: () => done(undefined) }, 'Listo'))));
   dlg.addEventListener('cancel', (e) => { e.preventDefault(); done(undefined); });
   dlg.addEventListener('click', (e) => { if (e.target === dlg) done(undefined); });
+  document.body.append(dlg);
+  dlg.showModal();
+}
+
+/* =========================================================================
+   Secciones: un nivel arriba del producto (Fideos → dedalitos, tirabuzón, ramen…).
+   Son del producto (nombre), no de cada marca: household.sections.{clave del nombre}.
+   '' = se eligió dejarlo sin sección; sin guardar = todavía no se ordenó.
+   Una sección con un solo producto a la vista no lleva encabezado.
+   ========================================================================= */
+/** Sugerencias: gana la palabra que aparece primero en el nombre ("Galletitas con chocolate" → Galletitas). */
+const SECTION_WORDS = [
+  ['Aderezos', 'mayonesa|ketchup|kepchup|mostaza|salsa golf|salsa (?:de )?soja|salsa (?:de )?ostras|salsa barbacoa|barbacoa|savora|aderezos?'],
+  ['Fideos', 'fideos?|spaghettis?|espaguetis?|tallarin(?:es)?|mostachol(?:es)?|tirabuzon(?:es)?|ramen|pastas?(?! dental)|ravioles|noquis|capelet\\w*|lasagna'],
+  ['Arroz', 'arroz|risotto'],
+  ['Harinas', 'harinas?|premezcla|maicena|fecula|semola|polenta|salvado|pan rallado|rebozador'],
+  ['Legumbres', 'lentejas?|garbanzos?|porotos?|arvejas? partidas'],
+  ['Aceites y vinagres', 'aceites?|fritolim|rocio vegetal|vinagres?|aceto'],
+  ['Salsas y tomate', 'salsas?|pure (?:de )?tomate|tomates? (?:triturado|perita|cubeteado|(?:en )?lata)|pulpa (?:de )?tomate|extracto (?:de )?tomate|pomarola|filetto'],
+  ['Conservas', 'conservas?|lomitos de atun|atun|caballa|sardinas?|jurel|palmitos|arvejas?|choclo|jardinera|(?:garbanzos?|lentejas?|porotos?) (?:en )?lata|aceitunas?|pickles'],
+  ['Galletitas', 'galletitas?|galletas?|cerealitas|bizcoch\\w*|biscochit\\w*|tostad(?:as?|itas?)|grisines|oblea'],
+  ['Chocolates y golosinas', 'chocolates?|bombon(?:es)?|alfajor(?:es)?|caramelos?|chicles?|gomitas|turron(?:es)?'],
+  ['Frutos secos y semillas', 'almendras?|garrapinadas?|nuez|nueces|mani|castanas?|pistachos?|pasas?|frutos secos|semillas?'],
+  ['Dulces y mermeladas', 'dulce de|mermeladas?|miel|jaleas?'],
+  ['Azúcar y edulcorantes', 'azucar|edulcorantes?|stevia'],
+  ['Condimentos', 'sal|pimienta|oregano|condimentos?|especias?|pimenton|comino|provenzal|curry|curcuma|aji molido|laurel|canela|nuez moscada|albahaca|ajo en polvo'],
+  ['Infusiones', 'cafe|te|yerba|mate cocido|capsulas?'],
+  ['Leches', 'leches?'],
+  ['Quesos', 'quesos?|muzzarella|mozzarella'],
+  ['Yogures', 'yogur(?:es)?'],
+  ['Postres', 'postres?|flan(?:es)?|gelatinas?'],
+  ['Cereales', 'avena|cereal(?:es)?|granola|copos'],
+  ['Caldos y sopas', 'caldos?|sopas?'],
+  ['Snacks', 'papas fritas|palitos|chizitos?|nachos?|pochoclos?|snacks?'],
+  ['Panes', 'pan|panes|prepizzas?|tapas?|rapiditas?|tortillas?'],
+  ['Gaseosas', 'gaseosas?|coca|pepsi|sprite|fanta|7up|seven up|paso de los toros|schweppes|tonica|agua tonica|cola|lima limon'],
+  ['Aguas y jugos', 'agua|soda|jugos?|terma|amargo'],
+  ['Bebidas con alcohol', 'cervezas?|vinos?|fernet|gin|vodka|ron|whisky|aperol|campari|vermut'],
+  ['Limpieza de la ropa', 'jabon en polvo|jabon liquido|jabon para ropa|suavizante|quitamanchas'],
+  ['Limpieza', 'detergente|desodorante (?:para|de) pisos?|lavandina|limpia\\w*|esponjas?|virulana|desinfectante|trapos?|cif|lysoform|desengrasante|bolsas? de (?:residuo|basura|consorcio)\\w*'],
+  ['Papel', 'papel higienico|servilletas?|rollos? (?:de )?cocina|panuelos?'],
+  ['Higiene personal', 'jabon|shampoo|acondicionador|desodorante|pasta dental|gillet\\w*|repuestos? gillet\\w*|afeitadoras?|cepillos?|algodon|hisopos'],
+].map(([s, w]) => [s, new RegExp(`(^|[^a-z0-9])(${w})(?![a-z0-9])`)]);
+
+const sectionOf = (name) => state.household?.sections?.[artKey(name)] || '';
+const hasSection = (name) => typeof state.household?.sections?.[artKey(name)] === 'string';
+/** Las secciones en uso, de la A a la Z. */
+const sectionsInUse = () => [...new Set(catalog().map((c) => sectionOf(c.name)).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'es'));
+
+/** Lo escrito, con la forma de la sección que ya existe ("fideos" → "Fideos"). */
+function sectionName(raw) {
+  const v = (raw || '').trim().replace(/\s+/g, ' ');
+  if (!v) return '';
+  return [...sectionsInUse(), ...SECTION_WORDS.map(([s]) => s)].find((s) => norm(s) === norm(v)) || v.charAt(0).toUpperCase() + v.slice(1);
+}
+
+/** Sección sugerida por el nombre (o '' si no se reconoce). */
+function suggestSection(name) {
+  const n = norm(name);
+  const own = sectionsInUse().find((s) => norm(s) === n);
+  if (own) return own;
+  let best = null;
+  for (const [section, re] of SECTION_WORDS) {
+    const m = re.exec(n);
+    if (!m) continue;
+    const at = m.index + m[1].length;
+    if (!best || at < best.at || (at === best.at && m[2].length > best.len)) best = { section, at, len: m[2].length };
+  }
+  return best?.section || '';
+}
+
+/** La sección para la ficha: la que ya tiene ese producto o, si es nuevo, la sugerida. */
+const sectionFor = (name, suggest) => (hasSection(name) ? sectionOf(name) : suggest && name.trim() ? suggestSection(name) : '');
+
+/** { nombre: sección } */
+function setSections(map) {
+  patchNow(Object.fromEntries(Object.entries(map).map(([name, s]) => [`sections.${artKey(name)}`, s])));
+}
+
+/** "Fideos dedalitos" dentro de Fideos → "Dedalitos" (si lo que queda se entiende solo). */
+function nameInSection(name, section) {
+  const word = norm(section).split(' ')[0];
+  const [first, ...rest] = name.trim().split(/\s+/);
+  const same = norm(first) === word || `${norm(first)}s` === word;
+  if (!same || !rest.length || /^(de|del|con|sin|a|al|en|para|y|\d.*)$/.test(norm(rest[0]))) return name;
+  const out = rest.join(' ');
+  return out.charAt(0).toUpperCase() + out.slice(1);
+}
+
+/** Título de una fila de la sección. Si el producto se llama como la sección (Gaseosas · Pepsi Black), la marca. */
+const titleInSection = (p, section) => (p.brand && norm(p.name) === norm(section) ? p.brand : nameInSection(p.name, section));
+
+/** Categoría donde se muestra un producto: la de su sección, para que la sección no quede partida. */
+function shownCategory(name) {
+  const s = sectionOf(name);
+  return familyCategory(s ? catalog().filter((c) => sectionOf(c.name) === s).sort(byUsual) : siblingsOf(name));
+}
+
+/** Junta los productos de una misma sección (desde dos) y ordena todo de la A a la Z. */
+function sectionBlocks(fams, nameOf) {
+  const m = new Map();
+  for (const f of fams) {
+    const s = sectionOf(nameOf(f));
+    const k = s ? `s|${norm(s)}` : `p|${norm(nameOf(f))}`;
+    if (!m.has(k)) m.set(k, { section: s, fams: [] });
+    m.get(k).fams.push(f);
+  }
+  return [...m.values()]
+    .map((b) => (b.fams.length > 1 ? b : { ...b, section: '' }))
+    .map((b) => ({ ...b, label: b.section || nameOf(b.fams[0]) }))
+    .sort((a, b) => a.label.localeCompare(b.label, 'es'));
+}
+
+function sectionInput(value, label = 'Sección') {
+  fillSectionList();
+  return h('input', { value, autocomplete: 'off', placeholder: 'Sin sección', 'aria-label': label, list: 'section-list' });
+}
+function fillSectionList() {
+  const all = [...new Set([...sectionsInUse(), ...SECTION_WORDS.map(([s]) => s)])];
+  $('#section-list').replaceChildren(...all.map((s) => h('option', { value: s })));
+}
+
+/** Encabezado de una sección en Productos: se pliega al tocarla; con el lápiz se le cambia el nombre. */
+function sectionBand(section, n, open) {
+  return h('div', { class: 'row section-band' },
+    foldButton(section, open, h('span', { class: 'row-title' }, section), h('span', { class: 'row-sub' }, `${n} tipos`)),
+    h('button', { class: 'icon-btn', 'aria-label': `Cambiar el nombre de la sección ${section}`, title: 'Cambiar nombre', onclick: () => renameSection(section) }, icon('edit', 16)));
+}
+
+async function renameSection(section) {
+  const names = familiesOf(catalog()).map((f) => f[0].name).filter((n) => sectionOf(n) === section);
+  const next = await ask({
+    title: `Sección ${section}`, input: { value: section, placeholder: 'Sin sección' }, ok: 'Guardar',
+    text: `Se cambia en ${names.length} producto${names.length === 1 ? '' : 's'}. Si ya existe otra con ese nombre, se unen. Dejalo vacío para sacar la sección (los productos no se borran).`,
+  });
+  if (next == null) return;
+  // Si solo cambian mayúsculas o acentos, vale lo escrito.
+  const to = norm(next) === norm(section) ? next.trim() : sectionName(next);
+  if (to === section) return;
+  setSections(Object.fromEntries(names.map((n) => [n, to])));
+  toast(to ? `Sección: ${to}` : `Se sacó la sección ${section}`);
+}
+
+/** Tipo de gaseosa según la marca. Los que tienen strip se sacan de la marca (Schweppes Tónica → Schweppes). */
+const SODA_TYPES = [
+  ['Tónica', /(^|\s)t[oó]nica(?=\s|$)/i, true], ['Pomelo', /(^|\s)pomelo(?=\s|$)/i, true],
+  ['Cola', /^(coca|pepsi)/i], ['Lima limón', /^(7 ?up|seven ?up|sprite)/i], ['Naranja', /^(fanta|mirinda)/i],
+  ['Tónica', /^(paso de los toros)$/i],
+];
+/** Marcas que suelen quedar escritas en el nombre (Café Cabrales). */
+const BRANDS_IN_NAME = /\s(cabrales|la virginia|la morenita|royal|knorr|maggi|playadito|taragüi)(?=\s|$)/i;
+const SIZE_IN_NAME = /\s(\d+(?:[.,]\d+)?\s?(?:l|lt|lts|ml|cc|g|gr|kg))\.?$/i;
+const upper1 = (t) => t.charAt(0).toUpperCase() + t.slice(1);
+
+/**
+ * Fichas con los niveles mezclados: el tipo escrito en la marca, o la marca o el tamaño en el nombre.
+ *   Aderezos · "Mostaza Natura" → Mostaza · Natura;  Gaseosas · "Schweppes Tónica" → Tónica · Schweppes;
+ *   "Coca Cola Zero 1.5 L" → Cola · Coca Cola Zero · 1.5 L;  "Café Cabrales" → Café · Cabrales.
+ * Devuelve { name, brand, size?, section } o null si no hay nada para separar.
+ */
+function splitOf(c) {
+  const brand = (c.brand || '').trim();
+  const rule = SECTION_WORDS.find(([s]) => norm(s) === norm(c.name));
+  const soda = (text) => {
+    const t = SODA_TYPES.find(([, re]) => re.test(text));
+    return t && { name: t[0], brand: (t[2] ? text.replace(t[1], ' ') : text).replace(/\s+/g, ' ').trim(), section: 'Gaseosas' };
+  };
+  if (rule) {
+    if (rule[0] === 'Gaseosas') return soda(brand) || null;
+    const m = rule[1].exec(norm(brand));
+    if (!m || m.index || m[1]) return null;
+    const words = brand.split(/\s+/);
+    const n = m[2].split(' ').length;
+    const name = words.slice(0, n).join(' ');
+    return norm(name) === norm(c.name) ? null : { name: upper1(name), brand: words.slice(n).join(' '), section: rule[0] };
+  }
+  const size = SIZE_IN_NAME.exec(c.name)?.[1];
+  const name = size ? c.name.replace(SIZE_IN_NAME, '').trim() : c.name;
+  const extra = size && !c.size ? { size } : {};
+  const known = !brand && BRANDS_IN_NAME.exec(name);
+  const x = (!brand || norm(name).startsWith(norm(brand))) && soda(name);
+  if (x && norm(x.name) !== norm(name) && x.brand) return { ...x, ...extra };
+  if (known) return { name: upper1(name.replace(BRANDS_IN_NAME, '').trim()), brand: upper1(known[1]), ...extra, section: suggestSection(name) };
+  // El tamaño solo se saca del nombre si no contradice al que ya tiene la ficha.
+  return size && (!c.size || norm(c.size).replace(/\s/g, '') === norm(size).replace(/\s/g, '')) ? { name, brand, ...extra, section: suggestSection(name) } : null;
+}
+
+/** Se ofrece ordenar mientras no haya ninguna sección; después queda el botón Secciones en Productos. */
+const offerSections = () => !sectionsInUse().length && catalog().length > 1;
+
+function sectionsBox() {
+  return h('div', { class: 'fix-box' },
+    h('div', {},
+      h('b', {}, 'Podés ordenar los productos en secciones'),
+      h('small', {}, 'Por ejemplo, todos los fideos juntos dentro de Fideos. Podés mover varios a la vez.')),
+    h('button', { class: 'btn', onclick: openSections }, 'Ordenar'));
+}
+
+/**
+ * Todos los productos con su sección, para acomodarlos en una sola pantalla: se tildan varios y se
+ * mandan juntos a una sección, o con el lápiz se les cambia el tipo, la marca y el envase.
+ * Arranca con lo que ya está cargado; las sugerencias se aplican solo si se tocan. Todo queda en
+ * borrador hasta guardar, y se escribe solo lo que cambió.
+ */
+function openSections() {
+  const items = familiesOf(catalog()).flat().map((c) => ({ c, name: c.name, brand: c.brand || '', pack: c.pack || '', size: c.size || '' }));
+  // La sección es del tipo: la comparten todas sus marcas y envases.
+  const secs = new Map(items.map((d) => [norm(d.name), sectionOf(d.name)]));
+  const secOf = (d) => secs.get(norm(d.name)) ?? sectionOf(d.name);
+  const picked = new Set();
+  let editing = null;
+  let q = '';
+
+  const renamed = (d) => d.name !== d.c.name || d.brand !== (d.c.brand || '') || d.pack !== (d.c.pack || '') || d.size !== (d.c.size || '');
+  const dirty = () => items.some((d) => renamed(d) || secOf(d) !== sectionOf(d.name));
+  const hintOf = (d) => {
+    const x = splitOf(d);
+    if (x) return x;
+    const s = secOf(d) ? '' : suggestSection(d.name);
+    return s ? { section: s } : null;
+  };
+  /** Al cambiar de tipo se lleva la sección, salvo que el tipo nuevo ya tenga una. */
+  const change = (d, x) => {
+    const before = secOf(d);
+    for (const k of ['name', 'brand', 'pack', 'size']) if (x[k] !== undefined) d[k] = x[k];
+    const n = norm(d.name);
+    if (x.section !== undefined) secs.set(n, x.section);
+    else if (!secs.get(n)) secs.set(n, sectionOf(d.name) || before);
+  };
+
+  const dlg = h('dialog', { class: 'ask sections-sheet' });
+  const shut = () => { if (dlg.open) dlg.close(); dlg.remove(); };
+  const close = async () => {
+    if (dirty() && !await ask({ title: '¿Salir sin guardar?', text: 'Se pierde lo que acomodaste recién.', ok: 'Salir sin guardar', cancel: 'Seguir acomodando', danger: true })) return;
+    shut();
+  };
+  const list = h('div', { class: 'sec-list' });
+  const tools = h('div', { class: 'sec-tools' });
+  const target = sectionInput('', 'Sección a la que se mueven');
+  target.placeholder = 'Elegí o escribí la sección';
+  const moveText = h('b', {});
+  const mover = h('div', { class: 'sec-move', hidden: true }, moveText, target,
+    h('button', { type: 'button', class: 'btn primary', onclick: () => move() }, 'Mover'));
+
+  const visible = () => items.filter((d) => !q || matches(`${d.name} ${d.brand} ${packLabel(d)} ${secOf(d)}`, q));
+  const move = () => {
+    const s = sectionName(target.value);
+    if (!s && !target.dataset.empty) { target.dataset.empty = '1'; target.focus(); return toast('Sin escribir nada quedan sin sección. Tocá Mover de nuevo para confirmar.'); }
+    for (const d of picked) secs.set(norm(d.name), s);
+    picked.clear();
+    target.value = '';
+    delete target.dataset.empty;
+    draw();
+  };
+  target.addEventListener('input', () => delete target.dataset.empty);
+  target.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); move(); } });
+
+  const check = (on, label, onchange, some = false) => {
+    const el = h('input', { type: 'checkbox', class: 'sec-check', 'aria-label': label, onchange: (e) => { onchange(e.target.checked); draw(); } });
+    el.checked = on;
+    el.indeterminate = some;
+    return el;
+  };
+  const rowEl = (d) => {
+    const x = hintOf(d);
+    const label = [d.name, d.brand, packLabel(d)].filter(Boolean).join(' ');
+    const main = h('div', { class: 'row-main' },
+      h('div', { class: 'row-title' }, d.name),
+      h('div', { class: 'row-sub' }, [d.brand || (isBulkPack(d.pack) ? '' : 'Sin marca'), packLabel(d)].filter(Boolean).join(' · ')),
+      x ? h('button', { type: 'button', class: 'link small sec-hint', onclick: () => { change(d, x); draw(); } },
+        `Usar ${x.name ? [x.section, x.name, x.brand, x.size].filter(Boolean).join(' → ') : x.section}`) : null);
+    if (editing === d) {
+      const f = {};
+      const field = (k, t, value, listId) => h('label', {}, t, f[k] = h('input', { value, autocomplete: 'off', ...(listId ? { list: listId } : {}) }));
+      const apply = () => {
+        const name = f.name.value.trim();
+        if (!name) { f.name.focus(); return toast('Falta el tipo de producto.'); }
+        const bulk = isBulkPack(f.pack.value);
+        change(d, { section: sectionName(f.section.value), name, brand: f.brand.value.trim(), pack: bulk ? 'Granel' : f.pack.value.trim(), size: bulk ? '' : f.size.value.trim() });
+        editing = null;
+        draw();
+      };
+      main.replaceChildren(h('div', { class: 'sec-split', onkeydown: (e) => { if (e.key === 'Enter' && e.target.tagName === 'INPUT') { e.preventDefault(); apply(); } } },
+        field('section', 'Sección', secOf(d), 'section-list'), field('name', 'Tipo', d.name), field('brand', 'Marca', d.brand),
+        field('pack', 'Envase', d.pack), field('size', 'Contenido', d.size),
+        h('div', { class: 'inline', style: 'justify-content:flex-end' },
+          h('button', { type: 'button', class: 'btn ghost', onclick: () => { editing = null; draw(); } }, 'Cancelar'),
+          h('button', { type: 'button', class: 'btn', onclick: apply }, 'Listo'))));
+      d.apply = apply;
+    }
+    return h('div', { class: `sec-row${editing === d ? ' split' : ''}${renamed(d) || secOf(d) !== sectionOf(d.name) ? ' changed' : ''}` },
+      check(picked.has(d), `Elegir ${label}`, (on) => picked[on ? 'add' : 'delete'](d)), main,
+      editing === d ? null : h('button', { type: 'button', class: 'icon-btn', 'aria-label': `Editar ${label}`, title: 'Tipo, marca y envase', onclick: () => { editing = d; draw(); } }, icon('edit', 16)));
+  };
+
+  const draw = () => {
+    const shown = visible();
+    const groups = new Map();
+    // Sin sección primero (es lo que falta); juntos los que tienen la misma sugerencia.
+    const near = (d) => secOf(d) || hintOf(d)?.section || '\uffff';
+    for (const d of [...shown].sort((a, b) => Number(!!secOf(a)) - Number(!!secOf(b)) || near(a).localeCompare(near(b), 'es') || a.name.localeCompare(b.name, 'es') || a.brand.localeCompare(b.brand, 'es'))) {
+      const s = secOf(d);
+      if (!groups.has(s)) groups.set(s, []);
+      groups.get(s).push(d);
+    }
+    const top = list.scrollTop;
+    list.replaceChildren(...[...groups].flatMap(([s, l]) => {
+      const n = l.filter((d) => picked.has(d)).length;
+      return [
+        h('label', { class: 'sec-head' },
+          check(n === l.length, `Elegir todo ${s || 'sin sección'}`, (on) => l.forEach((d) => picked[on ? 'add' : 'delete'](d)), n > 0 && n < l.length),
+          h('b', {}, s || 'Sin sección'), h('span', { class: 'muted' }, l.length)),
+        ...l.map(rowEl),
+      ];
+    }), ...(shown.length ? [] : [h('p', { class: 'ask-text', style: 'padding:14px' }, 'Nada coincide.')]));
+    list.scrollTop = top;
+    list.querySelector('.sec-row.split')?.scrollIntoView({ block: 'nearest' });
+    mover.hidden = !picked.size;
+    moveText.textContent = `${picked.size} elegido${picked.size === 1 ? '' : 's'}`;
+    const hints = shown.filter(hintOf);
+    tools.replaceChildren(...(hints.length ? [h('button', { type: 'button', class: 'link small', onclick: () => { hints.forEach((d) => { const x = hintOf(d); if (x) change(d, x); }); draw(); } },
+      hints.length > 1 ? `Usar las ${hints.length} sugerencias` : 'Usar la sugerencia')] : []));
+  };
+
+  /** Mismo tipo y marca, y la misma presentación (o una sin cargar): quedarían en una sola ficha. */
+  const clash = (a, b) => norm(a.name) === norm(b.name) && norm(a.brand) === norm(b.brand || '') && (presOf(a) === presOf(b) || !presOf(a) || !presOf(b));
+  const save = async (e) => {
+    e.preventDefault();
+    if (editing) { editing.apply(); if (editing) return; }
+    const moved = items.filter(renamed);
+    const joins = moved.flatMap((d) => items.filter((o) => o !== d && clash(d, o) && (!moved.includes(o) || items.indexOf(o) < items.indexOf(d)))
+      .map((o) => `${[d.c.name, d.c.brand, packLabel(d.c)].filter(Boolean).join(' · ')} + ${[o.c.name, o.c.brand, packLabel(o.c)].filter(Boolean).join(' · ')}`));
+    if (joins.length && !await ask({ title: `Se ${joins.length > 1 ? `van a unir ${joins.length} pares` : 'van a unir dos'}`, text: 'Quedan con el mismo tipo, marca y envase: se suman las cantidades y las compras.', list: joins, ok: 'Unir y guardar' })) return;
+    shut();
+
+    let changed = 0;
+    let failed = 0;
+    // Primero los que no chocan con uno que todavía no se movió (si no, se unirían por el camino).
+    const left = [...moved];
+    while (left.length) {
+      const i = Math.max(0, left.findIndex((d) => !left.some((o) => o !== d && clash(d, o.c))));
+      const [d] = left.splice(i, 1);
+      const old = d.c;
+      if (rekeyProduct(old.key, { name: d.name, brand: d.brand, pack: d.pack, size: d.size })) changed++;
+      else { failed++; d.name = old.name; }
+    }
+    const map = {};
+    for (const d of items) if (secOf(d) !== sectionOf(d.name)) map[d.name] = secOf(d);
+    if (Object.keys(map).length) setSections(map);
+    // Al separar, un tipo puede juntar marcas de distintas categorías: queda una sola.
+    for (const name of new Set(moved.map((d) => d.name))) {
+      const sibs = siblingsOf(name);
+      if (sibs.length) setFamilyCategory(sibs, familyCategory(sibs));
+    }
+    changed += Object.keys(map).length;
+    if (!failed) toast(changed ? 'Listo: quedó acomodado' : 'Sin cambios'); // si algo falló, queda a la vista ese aviso
+  };
+
+  dlg.append(h('form', { class: 'sheet', novalidate: true, onsubmit: save },
+    h('div', { class: 'sheet-head' }, h('h2', {}, 'Ordenar en secciones'),
+      h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Cerrar', onclick: close }, icon('x'))),
+    h('p', { class: 'ask-text' }, 'Tildá varios para moverlos juntos, o tocá el lápiz para cambiar tipo, marca y envase. Nada cambia hasta que guardes.'),
+    h('label', { class: 'search' }, icon('search', 18),
+      h('input', { type: 'search', placeholder: 'Buscar', 'aria-label': 'Buscar en la lista', oninput: (e) => { q = e.target.value; draw(); }, onkeydown: (e) => { if (e.key === 'Enter') e.preventDefault(); } })),
+    tools, list, mover,
+    h('div', { class: 'sheet-foot' },
+      h('button', { type: 'button', class: 'btn ghost', onclick: close }, 'Cancelar'),
+      h('button', { type: 'submit', class: 'btn primary' }, 'Guardar'))));
+  // Sin cerrar al tocar afuera: se perdería lo que se estuvo acomodando.
+  dlg.addEventListener('cancel', (e) => { e.preventDefault(); close(); });
+  draw();
   document.body.append(dlg);
   dlg.showModal();
 }
@@ -1651,8 +2164,7 @@ async function openPhoto(p, draft) {
   } else {
     const own = p.key || keyOf(p);
     img.src = thumbOf(p.name, p.brand, own) || '';
-    const key = state.thumbs.has(own) ? own : state.thumbs.has(catKey(p.name, p.brand)) ? catKey(p.name, p.brand) : null;
-    if (key) be.get(state.hid, 'photos', key).then((full) => { if (full?.d) img.src = full.d; }).catch(() => {});
+    if (state.thumbs.has(own)) be.get(state.hid, 'photos', own).then((full) => { if (full?.d) img.src = full.d; }).catch(() => {});
   }
   $('#photo-dialog').showModal();
 }
@@ -1692,6 +2204,9 @@ const stockSnapshot = (p) => ({
   open: p.open || null, location: p.location,
 });
 
+/** Lo que se agotó con el − (por si fue sin querer): id -> { at, before }. */
+const lastOut = new Map();
+
 function changeQty(p, dir) {
   const before = stockSnapshot(p);
   const amount = Math.min(step(p.unit), dir < 0 ? before.quantity : Infinity);
@@ -1700,6 +2215,11 @@ function changeQty(p, dir) {
   if (dir < 0) {
     patch = { ...lotsPatch(consumeLots(before.lots, amount)), useLog: [...before.useLog, [Date.now(), amount]].slice(-40) };
     Object.assign(patch, closeOpenPatch(p, patch.quantity, true));
+  } else if (!before.quantity && Date.now() - (lastOut.get(p.id)?.at || 0) < 120e3 && lastOut.get(p.id).before.quantity === amount) {
+    // Se había agotado recién y lo vuelven a sumar: fue un toque de más. Vuelve como estaba (vencimiento, abierto…).
+    saveProduct(p.id, lastOut.get(p.id).before);
+    lastOut.delete(p.id);
+    return;
   } else {
     // Lo sumado con + va a la tanda más nueva (la de vencimiento más lejano).
     const last = before.lots[before.lots.length - 1];
@@ -1709,7 +2229,8 @@ function changeQty(p, dir) {
   const after = { ...p, ...patch };
   const undo = () => saveProduct(p.id, before);
   if (after.quantity === 0) {
-    toast(`${p.name}: agotado`, inList(p) ? 'Deshacer' : 'A compras', inList(p) ? undo : () => addToList(after));
+    lastOut.set(p.id, { at: Date.now(), before });
+    toast(`${p.name}: agotado`, ...(inList(p) ? [] : ['A compras', () => addToList(after)]), 'Deshacer', undo);
   } else if (dir < 0 && !isLow(p) && isLow(after)) {
     toast(`${p.name}: queda poco, pasó a compras`, 'Deshacer', undo);
   } else if (dir < 0 && before.lots.length > 1 && before.expiry && after.expiry !== before.expiry) {
@@ -1724,8 +2245,7 @@ function changeQty(p, dir) {
    ========================================================================= */
 /** Productos con stock bajo que no fueron agregados a mano a la lista. */
 function shoppingAuto() {
-  const linked = new Set(state.shopping.map((s) => s.productId).filter(Boolean));
-  return state.products.filter((p) => isLow(p) && !linked.has(p.id));
+  return state.products.filter((p) => isLow(p) && !inList(p));
 }
 
 function renderShopping() {
@@ -1744,94 +2264,149 @@ function renderShopping() {
   ]);
   renderShopSuggest();
 
-  const auto = shoppingAuto().sort((a, b) => (a.category || '').localeCompare(b.category || '', 'es') || a.name.localeCompare(b.name, 'es'));
-  const manual = [...state.shopping].sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
   const list = $('#shop-list');
-
-  const linked = new Set(state.shopping.map((s) => s.productId).filter(Boolean));
-  const soon = state.products.filter((p) => runsOutSoon(p) && !linked.has(p.id))
+  const groups = shoppingGroups();
+  const soon = state.products.filter((p) => runsOutSoon(p) && !inList(p))
     .sort((a, b) => daysLeft(a) - daysLeft(b));
   const spend = spendCard();
 
-  if (!auto.length && !manual.length && !soon.length) {
+  if (!groups.length && !soon.length) {
     list.replaceChildren(...[spend, h('div', { class: 'empty' }, icon('check', 40),
       h('p', { class: 'serif', style: 'font-size:19px;color:var(--text)' }, 'No falta nada'),
       h('p', {}, 'Los productos que bajen de su stock mínimo aparecen acá solos.'))].filter(Boolean));
     return;
   }
 
+  const row = ({ s, name, quantity, unit }) => {
+    const { prod, detail, any } = shopInfo(s);
+    const sub = [detail || (any ? 'cualquier marca' : null), prod ? `hay ${fmtNum(prod.quantity)} ${prod.unit}` : null,
+      s.auto ? null : s.addedBy ? `${s.addedBy}, ${timeAgo(s.createdAt)}` : null].filter(Boolean).join(' · ');
+    const label = [name, detail].filter(Boolean).join(' ');
+    return h('div', { class: 'row shop' },
+      h('button', { class: 'checkbox', 'aria-label': `Marcar ${label} como comprado`, onclick: () => (s.auto ? openBuy(prod, { qty: quantity }) : checkItem(s)) }, icon('check', 14)),
+      thumbOf(name, s.brand, prod ? keyOf(prod) : s.key) ? thumbEl(prod || { name, brand: s.brand, key: s.key }) : null,
+      h('button', { class: 'row-main', 'aria-label': `Cambiar la cantidad de ${label}`, onclick: () => editShopItem(s) },
+        h('div', { class: 'row-title' }, name),
+        sub ? h('div', { class: 'row-sub' }, sub) : null,
+        s.auto ? h('div', { class: 'row-tags' }, h('span', { class: 'tag warn' }, 'Queda poco')) : null),
+      h('button', { class: 'shop-qty', 'aria-hidden': 'true', tabindex: '-1', onclick: () => editShopItem(s) }, `${fmtNum(quantity)} ${unit}`),
+      s.auto ? null : h('button', { class: 'icon-btn', 'aria-label': `Quitar ${label} de la lista`, title: 'Quitar de la lista', onclick: () => dropItem(s) }, icon('x', 18)));
+  };
   const sections = spend ? [spend] : [];
-  if (auto.length) {
-    sections.push(group('Para reponer', auto.map((p) => h('div', { class: 'row' },
-      thumbEl(p, { onEmpty: () => openEditor(p) }),
-      h('button', { class: 'row-main', onclick: () => openEditor(p) },
-        h('div', { class: 'row-title' }, p.name),
-        h('div', { class: 'row-sub' }, [`Llevar ${fmtNum(toBuy(p))} ${p.unit}`, `hay ${fmtNum(p.quantity)}`, p.brand].filter(Boolean).join(' · '))),
-      h('button', { class: 'btn', onclick: () => openBuy(p, { qty: toBuy(p) }) }, icon('check', 16), 'Compré'))), String(auto.length)));
-  }
+  sections.push(...groups.map(([title, items]) => group(title, items.map(row), String(items.length))));
   if (soon.length) {
     sections.push(group('Se acaban pronto', soon.map((p) => h('div', { class: 'row' },
       thumbEl(p, { onEmpty: () => openEditor(p) }),
       h('button', { class: 'row-main', onclick: () => openEditor(p) },
         h('div', { class: 'row-title' }, p.name),
-        h('div', { class: 'row-sub' }, [`Alcanza ~${daysLeft(p)} d`, `hay ${fmtNum(p.quantity)} ${p.unit}`, p.brand].filter(Boolean).join(' · '))),
-      h('button', {
-        class: 'btn', 'aria-label': `Agregar ${p.name} a la lista`,
-        onclick: () => be.add(state.hid, 'shopping', {
-          name: p.name, quantity: toBuy(p), unit: p.unit, productId: p.id, addedBy: state.user.name, createdAt: Date.now(),
-        }),
-      }, icon('plus', 16), 'Agregar'))), 'según el consumo'));
-  }
-  if (manual.length) {
-    sections.push(group('Agregados a mano', manual.map((s) => {
-      const prod = s.productId && state.products.find((p) => p.id === s.productId);
-      const sub = [s.brand, prod ? 'del inventario' : null, s.addedBy ? `${s.addedBy}, ${timeAgo(s.createdAt)}` : null].filter(Boolean).join(' · ');
-      return h('div', { class: 'row' },
-        h('button', { class: 'checkbox', 'aria-label': `Marcar ${s.name} como comprado`, onclick: () => checkItem(s, prod) }, icon('check', 14)),
-        thumbOf(prod?.name || s.name, prod?.brand) ? thumbEl(prod || { name: s.name }) : null,
-        h('div', { class: 'row-main' },
-          h('div', { class: 'row-title' }, s.name, Number(s.quantity) > 1 ? h('span', { class: 'muted' }, ` × ${fmtNum(s.quantity)} ${s.unit}`) : null),
-          sub ? h('div', { class: 'row-sub' }, sub) : null));
-    }), String(manual.length)));
+        h('div', { class: 'row-sub' }, [`Alcanza ~${daysLeft(p)} d`, p.brand, packLabel(entryOf(p)), `hay ${fmtNum(p.quantity)} ${p.unit}`].filter(Boolean).join(' · '))),
+      h('button', { class: 'btn', 'aria-label': `Agregar ${p.name} a la lista`, onclick: () => addToList(p) }, icon('plus', 16), 'Agregar'))), 'según el consumo'));
   }
   list.replaceChildren(...sections);
 }
 
-/** Productos del listado (uno por nombre) que coinciden con lo buscado, por nombre o por marca. */
-function shopMatches(q) {
-  const groups = new Map();
-  for (const c of catalog()) {
-    const n = norm(c.name);
-    if (!groups.has(n)) groups.set(n, []);
-    groups.get(n).push(c);
+/**
+ * Todo lo que hay que comprar, por sección (o por categoría lo que no tiene), como para recorrer
+ * el súper: lo que queda poco (auto) junto con lo agregado a mano. Lo que no se reconoce, al final.
+ */
+function shoppingGroups() {
+  const rows = [
+    ...shoppingAuto().map((p) => ({ s: { auto: true, name: p.name, brand: p.brand, key: keyOf(p), productId: p.id }, name: p.name, category: p.category, quantity: toBuy(p), unit: p.unit })),
+    ...state.shopping.map((s) => ({ s, name: s.name, category: (shopInfo(s).c || variantsOf(s.name)[0])?.category, quantity: Number(s.quantity) || 1, unit: s.unit || 'u' })),
+  ];
+  const m = new Map();
+  for (const x of rows) {
+    const known = x.s.key || x.s.productId || variantsOf(x.name).length;
+    const cat = x.category && x.category !== 'Otros' ? x.category : '';
+    const title = sectionOf(x.name) || (known ? cat : suggestSection(x.name)) || 'Otros';
+    if (!m.has(title)) m.set(title, []);
+    m.get(title).push(x);
   }
-  for (const p of state.products) {
-    const n = norm(p.name);
-    if (!groups.has(n)) groups.set(n, [{ name: p.name, brand: p.brand, unit: p.unit, category: p.category }]);
-  }
-  return [...groups.entries()]
-    .map(([n, list]) => {
-      list.sort(byUsual);
-      const brandHit = !n.includes(q) && list.find((c) => norm(c.brand).includes(q));
-      return { n, list, c: brandHit || list[0], byBrand: !!brandHit, total: list.reduce((t, c) => t + (c.uses || 0), 0) };
-    })
-    .filter((x) => x.n.includes(q) || x.byBrand)
-    .sort((a, b) => Number(!a.n.startsWith(q)) - Number(!b.n.startsWith(q)) || Number(a.byBrand) - Number(b.byBrand)
-      || b.total - a.total || a.n.localeCompare(b.n, 'es'))
-    .slice(0, 8);
+  return [...m.entries()]
+    .sort(([a], [b]) => Number(a === 'Otros') - Number(b === 'Otros') || a.localeCompare(b, 'es'))
+    .map(([t, l]) => [t, l.sort((a, b) => a.name.localeCompare(b.name, 'es') || (a.s.brand || '').localeCompare(b.s.brand || '', 'es'))]);
 }
 
-/** El producto de la despensa con ese nombre (el que tiene stock primero). */
-const stockByName = (name) => {
-  const n = norm(name);
-  return state.products.filter((p) => norm(p.name) === n).sort((a, b) => Number(isOut(a)) - Number(isOut(b)))[0];
-};
+/** Cambiar cuánto comprar. Lo que está solo porque queda poco pasa a la lista con esa cantidad. */
+function editShopItem(s) {
+  const { prod, detail } = shopInfo(s);
+  const unit = s.unit || prod?.unit || 'u';
+  const q = h('input', { type: 'number', inputmode: 'decimal', min: 0, step: 'any', value: s.auto ? toBuy(prod) : Number(s.quantity) || 1, 'aria-label': `Cantidad (${unitPlural(unit)})` });
+  const move = (d) => () => { q.value = Math.max(0, round(num(q.value) + d * step(unit))); };
+  const dlg = h('dialog', { class: 'ask' });
+  const close = () => { if (dlg.open) dlg.close(); dlg.remove(); };
+  const save = (e) => {
+    e.preventDefault();
+    const n = round(num(q.value));
+    if (!(n > 0)) { q.focus(); return toast('Poné una cantidad mayor a 0.'); }
+    close();
+    if (s.auto) {
+      be.add(state.hid, 'shopping', {
+        name: s.name, brand: s.brand || '', key: s.key, quantity: n, unit, productId: s.productId, addedBy: state.user.name, createdAt: Date.now(),
+      });
+    } else be.update(state.hid, 'shopping', s.id, { quantity: n });
+  };
+  dlg.append(h('form', { class: 'sheet', novalidate: true, onsubmit: save },
+    h('div', { class: 'sheet-head' }, h('h2', {}, `Comprar ${s.name}`),
+      h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Cerrar', onclick: close }, icon('x'))),
+    detail ? h('p', { class: 'ask-text' }, detail) : null,
+    h('div', { class: 'field' }, h('span', {}, `Cantidad (${unitPlural(unit)})`),
+      h('div', { class: 'stepper' },
+        h('button', { type: 'button', 'aria-label': 'Restar', onclick: move(-1) }, icon('minus', 16)), q,
+        h('button', { type: 'button', 'aria-label': 'Sumar', onclick: move(1) }, icon('plus', 16)))),
+    prod ? h('button', { type: 'button', class: 'link small', style: 'justify-self:start', onclick: () => { close(); openEditor(prod); } }, 'Ver en la despensa') : null,
+    h('div', { class: 'sheet-foot' },
+      h('button', { type: 'button', class: 'btn ghost', onclick: close }, 'Cancelar'),
+      h('button', { type: 'submit', class: 'btn primary' }, 'Guardar'))));
+  dlg.addEventListener('cancel', (e) => { e.preventDefault(); close(); });
+  dlg.addEventListener('click', (e) => { if (e.target === dlg) close(); });
+  document.body.append(dlg);
+  dlg.showModal();
+}
 
-/** Ya está para comprar: agregado a mano, o en "Para reponer". */
-function onShopping(name) {
+/**
+ * Un renglón de la lista: el producto de la despensa (si está), marca y envase, y si es un tipo
+ * con varias marcas sin elegir ninguna (any).
+ * shopping/{id} = { name, brand?, key?, quantity, unit, productId|null, addedBy, createdAt }
+ */
+function shopInfo(s) {
+  const prod = state.products.find((p) => p.id === s.productId) || (s.key ? stockOf(s.key) : null) || null;
+  const c = prod ? entryOf(prod) || prod : (s.key && state.household?.catalog?.[s.key]) || null;
+  const detail = [c ? c.brand : s.brand, packLabel(c)].filter(Boolean).join(' · ');
+  return { prod, c, detail, any: !prod && !s.key && !s.brand && variantsOf(s.name).length > 1 };
+}
+
+function dropItem(s) {
+  const { id, ...data } = s;
+  be.remove(state.hid, 'shopping', id);
+  toast(`${s.name}: fuera de la lista`, 'Deshacer', () => be.set(state.hid, 'shopping', id, data));
+}
+
+/**
+ * Coincidencias del listado para Compras. Un tipo con una sola marca y envase es un renglón;
+ * con varias, primero el tipo (cualquier marca) y después cada marca y envase.
+ */
+function shopMatches(q) {
+  const out = [];
+  for (const f of familiesOf(catalog())) {
+    const total = f.reduce((t, c) => t + (c.uses || 0), 0);
+    const n = norm(f[0].name);
+    const base = { n, total, starts: n.startsWith(q) };
+    const hit = f.filter((c) => matches(`${c.name} ${c.brand || ''} ${packLabel(c)} ${sectionOf(c.name)}`, q));
+    if (!hit.length) continue;
+    if (f.length === 1) { out.push({ ...base, c: f[0], rows: [{ c: f[0], key: f[0].key }] }); continue; }
+    const byType = matches(`${f[0].name} ${sectionOf(f[0].name)}`, q);
+    out.push({ ...base, c: f[0], rows: [...(byType ? [{ c: f[0], key: null, count: f.length }] : []), ...hit.map((c) => ({ c, key: c.key }))] });
+  }
+  return out.sort((a, b) => Number(!a.starts) - Number(!b.starts) || b.total - a.total || a.n.localeCompare(b.n, 'es')).slice(0, 8);
+}
+
+/** Ya está para comprar esa marca y envase (key) o, sin key, ese tipo en general. */
+function onShopping(name, key) {
   const n = norm(name);
-  return state.shopping.some((s) => norm(s.name) === n)
-    || state.products.some((p) => norm(p.name) === n && isLow(p));
+  const inv = key ? stockOf(key) : null;
+  if (key) return state.shopping.some((s) => s.key === key || (inv && s.productId === inv.id)) || !!(inv && isLow(inv));
+  return state.shopping.some((s) => norm(s.name) === n && !s.key && !s.productId);
 }
 
 /** Sugerencias debajo del buscador de Compras. */
@@ -1843,30 +2418,32 @@ function renderShopSuggest() {
   const q = norm(raw);
   box.hidden = !q;
   if (!q) { box.replaceChildren(); return; }
-  const matches = shopMatches(q);
-  const rows = matches.map(({ c, list, byBrand }) => {
-    const inv = stockByName(c.name);
-    const already = onShopping(c.name);
-    const t = thumbOf(c.name, c.brand);
-    const brands = byBrand ? c.brand : list.length > 1 ? `${list.length} marcas` : c.brand;
-    const have = inv ? (isOut(inv) ? 'agotado' : `hay ${fmtNum(inv.quantity)} ${inv.unit}`) : null;
+  const found = shopMatches(q);
+  const rows = found.flatMap((m) => m.rows).slice(0, 14).map(({ c, key, count }) => {
+    const inv = key ? stockOf(key) : null;
+    const already = onShopping(c.name, key);
+    const t = key ? thumbOf(c.name, c.brand, key) : null;
+    const sub = key
+      ? [c.brand, packLabel(c), inv ? (isOut(inv) ? 'agotado' : `hay ${fmtNum(inv.quantity)} ${inv.unit}`) : null]
+      : ['Cualquier marca', `${count} opciones`];
+    const label = [c.name, ...(key ? [c.brand, packLabel(c)] : ['cualquier marca'])].filter(Boolean).join(' ');
     return h('button', {
-      type: 'button', class: 'row', 'aria-label': already ? `${c.name}: ya está en la lista` : `Agregar ${c.name} a la lista`,
-      onclick: () => addToShopping(c.name, byBrand ? c : null),
+      type: 'button', class: 'row', 'aria-label': already ? `${label}: ya está en la lista` : `Agregar ${label} a la lista`,
+      onclick: () => addToShopping(c.name, key),
     },
     t ? h('span', { class: 'thumb' }, h('img', { src: t, alt: '' }))
       : h('span', { class: `thumb noimg art tone-${toneOf(c)}` }, artFace(c.name, c.category)),
     h('div', { class: 'row-main' },
       h('div', { class: 'row-title' }, c.name),
-      h('div', { class: 'row-sub' }, [brands, have].filter(Boolean).join(' · ') || c.category || '')),
+      h('div', { class: 'row-sub' }, sub.filter(Boolean).join(' · ') || c.category || '')),
     already ? h('span', { class: 'in-list' }, icon('check', 14), 'En la lista') : h('span', { class: 'have' }, icon('plus', 18)));
   });
-  if (!matches.some((x) => x.n === q)) {
+  if (!found.some((x) => x.n === q)) {
     rows.push(h('button', { type: 'button', class: 'row create', onclick: () => addToShopping(raw) },
       h('span', { class: 'thumb' }, icon('plus', 18)),
       h('div', { class: 'row-main' },
         h('div', { class: 'row-title' }, `Agregar “${raw}”`),
-        h('div', { class: 'row-sub' }, matches.length ? 'Tal cual lo escribiste' : 'No está en tus productos'))));
+        h('div', { class: 'row-sub' }, found.length ? 'Tal cual lo escribiste' : 'No está en tus productos'))));
   }
   box.replaceChildren(...rows);
 }
@@ -1876,31 +2453,65 @@ function quickAdd(e) {
   const name = e.target.elements.entry.value.trim();
   if (!name) return;
   // Si lo escrito es justo un producto (o hay una sola coincidencia), se usa ese.
-  const matches = shopMatches(norm(name));
-  const pick = matches.find((x) => x.n === norm(name)) || (matches.length === 1 ? matches[0] : null);
-  addToShopping(pick ? pick.c.name : name, pick?.byBrand ? pick.c : null);
+  const found = shopMatches(norm(name));
+  const pick = found.find((x) => x.n === norm(name)) || (found.length === 1 ? found[0] : null);
+  if (pick) addToShopping(pick.c.name, pick.rows[0].key);
+  else addToShopping(name);
 }
 
-/** Suma algo a la lista: si es de la despensa queda enlazado (y se sugiere cuánto comprar). brand: la marca buscada. */
-function addToShopping(name, variant = null) {
+/** Suma algo a la lista. key: esa marca y envase (enlazado con la despensa si está); sin key, el tipo o lo escrito. */
+function addToShopping(name, key = null) {
   const input = $('#view .quick-add input');
   if (input) { input.value = ''; renderShopSuggest(); input.focus(); }
-  const prod = stockByName(name);
-  if (onShopping(name)) return toast(`${prod?.name || name} ya está en la lista.`);
-  const known = variant || variantsOf(name)[0];
+  const c = key ? state.household?.catalog?.[key] : null;
+  const prod = key ? stockOf(key) : null;
+  if (onShopping(name, key)) return toast(`${[name, c?.brand].filter(Boolean).join(' ')} ya está en la lista.`);
   be.add(state.hid, 'shopping', {
-    name: prod?.name || known?.name || name, quantity: prod ? toBuy(prod) : 1, unit: prod?.unit || known?.unit || 'u',
+    name, brand: c?.brand || '', key: key || null, quantity: prod ? toBuy(prod) : 1, unit: prod?.unit || c?.unit || variantsOf(name)[0]?.unit || 'u',
     productId: prod?.id || null, addedBy: state.user.name, createdAt: Date.now(),
-    ...(variant?.brand ? { brand: variant.brand } : {}),
   });
 }
 
-function checkItem(s, prod) {
-  if (prod) return openBuy(prod, { qty: Number(s.quantity) || step(prod.unit), item: s });
-  be.remove(state.hid, 'shopping', s.id);
-  const vs = variantsOf(s.name);
-  const known = vs.find((c) => s.brand && norm(c.brand) === norm(s.brand)) || vs[0];
-  toast(`Comprado: ${s.name}`, 'Cargar al inventario', () => openEditor(null, { ...(known ? fromCatalog(known) : { name: s.name }), quantity: s.quantity || 1 }));
+/** Comprado: si está en la despensa se suma ahí; si es un tipo sin marca elegida, se pregunta cuál. */
+async function checkItem(s) {
+  const { prod, any } = shopInfo(s);
+  const buy = (p) => openBuy(p, { qty: Number(s.quantity) || step(p.unit), item: s });
+  if (prod) return buy(prod);
+  let c = null;
+  if (any) {
+    c = await choose(`¿Cuál ${s.name} compraste?`, familiesOf(variantsOf(s.name))[0].map((v) => {
+      const inv = stockOf(v.key);
+      return [v, [v.brand || 'Sin marca', packLabel(v)].filter(Boolean).join(' · '), inv && !isOut(inv) ? `hay ${fmtNum(inv.quantity)} ${inv.unit}` : ''];
+    }));
+    if (!c) return;
+    const inv = stockOf(c.key);
+    if (inv) return buy(inv);
+  } else {
+    const vs = variantsOf(s.name);
+    c = vs.find((v) => v.key === s.key) || vs.find((v) => s.brand && norm(v.brand) === norm(s.brand)) || (s.brand ? null : vs[0]) || null;
+  }
+  const { id, ...data } = s;
+  be.remove(state.hid, 'shopping', id);
+  const load = () => openEditor(null, { ...(c ? fromCatalog(c) : { name: s.name }), quantity: s.quantity || 1 }, '', { fresh: !!c });
+  if (any) return load();
+  toast(`Comprado: ${s.name}`, 'Cargar al inventario', load, 'Deshacer', () => be.set(state.hid, 'shopping', id, data));
+}
+
+/** Ventana para elegir una opción. options: [valor, título, detalle]. Devuelve el valor o null. */
+function choose(title, options) {
+  return new Promise((resolve) => {
+    const dlg = h('dialog', { class: 'ask' });
+    const done = (v) => { if (dlg.open) dlg.close(); dlg.remove(); resolve(v); };
+    dlg.append(h('div', { class: 'sheet' },
+      h('div', { class: 'sheet-head' }, h('h2', {}, title)),
+      h('div', { class: 'list-card pick-list' }, ...options.map(([v, t, sub]) => h('button', { type: 'button', class: 'row', onclick: () => done(v) },
+        h('div', { class: 'row-main' }, h('div', { class: 'row-title' }, t), sub ? h('div', { class: 'row-sub' }, sub) : null)))),
+      h('div', { class: 'sheet-foot' }, h('button', { type: 'button', class: 'btn ghost', onclick: () => done(null) }, 'Cancelar'))));
+    dlg.addEventListener('cancel', (e) => { e.preventDefault(); done(null); });
+    dlg.addEventListener('click', (e) => { if (e.target === dlg) done(null); });
+    document.body.append(dlg);
+    dlg.showModal();
+  });
 }
 
 /* =========================================================================
@@ -1957,7 +2568,7 @@ function openBuy(p, { qty, item } = {}) {
   state.buyingItem = item || null;
   const f = $('#buy-form');
   $('#buy-title').textContent = `Compré: ${p.name}`;
-  $('#buy-sub').textContent = [p.brand, `hay ${fmtNum(p.quantity)} ${p.unit}`].filter(Boolean).join(' · ');
+  $('#buy-sub').textContent = [p.brand, packLabel(entryOf(p)), `hay ${fmtNum(p.quantity)} ${p.unit}`].filter(Boolean).join(' · ');
   f.elements.quantity.value = qty || step(p.unit);
   f.elements.price.value = '';
   f.elements.expiry.value = '';
@@ -2051,7 +2662,8 @@ function renderSpend() {
         : 'Sin compras con precio este mes')),
   ];
   if (list.length) {
-    body.push(group('Por categoría', bars(sumBy((x) => x.category || 'Otros'))));
+    // La categoría actual del producto (si se recategorizó, las compras viejas la siguen).
+    body.push(group('Por categoría', bars(sumBy((x) => state.household?.catalog?.[x.key]?.category || x.category || 'Otros'))));
     const byProduct = sumBy((x) => x.key).slice(0, 8).map(([k, v]) => {
       const x = list.find((y) => y.key === k);
       return [x.name, v, x.brand];
@@ -2074,12 +2686,13 @@ function renderSpend() {
 }
 
 function shareList() {
-  const lines = [
-    ...shoppingAuto().map((p) => `• ${p.name}${p.brand ? ` (${p.brand})` : ''}: ${fmtNum(toBuy(p))} ${p.unit}`),
-    ...state.shopping.map((s) => `• ${s.name}${s.brand ? ` (${s.brand})` : ''}${Number(s.quantity) > 1 ? `: ${fmtNum(s.quantity)} ${s.unit}` : ''}`),
-  ];
-  if (!lines.length) return toast('La lista está vacía.');
-  const text = `Lista de compras\n${lines.join('\n')}`;
+  const groups = shoppingGroups();
+  if (!groups.length) return toast('La lista está vacía.');
+  const line = ({ s, name, quantity, unit }) => {
+    const d = shopInfo(s).detail.replace(' · ', ', ');
+    return `• ${name}${d ? ` (${d})` : ''}${quantity > 1 || unit !== 'u' ? `: ${fmtNum(quantity)} ${unit}` : ''}`;
+  };
+  const text = `Lista de compras\n${groups.map(([t, l]) => `${groups.length > 1 ? `\n*${t}*\n` : ''}${l.map(line).join('\n')}`).join('\n')}`;
   if (navigator.share) navigator.share({ title: 'Lista de compras', text }).catch(() => {});
   else copyText(text, 'Lista copiada: pegala en WhatsApp.');
 }
@@ -2164,6 +2777,12 @@ function renderSettings() {
     group('Cuenta', [
       setting(state.user.name, state.user.email, h('button', { class: 'btn', onclick: () => be.signOut() }, icon('logout', 16), 'Cerrar sesión')),
       setting('Exportar inventario', 'Planilla para Excel o Google Sheets.', h('button', { class: 'btn', onclick: exportCSV }, icon('download', 16), 'Exportar')),
+    ]),
+    group('Copia de seguridad', [
+      setting('Guardar una copia', 'Un archivo con todo: despensa, productos, secciones, compras, lista y fotos.',
+        h('button', { class: 'btn', onclick: (e) => saveBackup(e.currentTarget) }, icon('download', 16), 'Guardar')),
+      setting('Restaurar una copia', 'Reemplaza lo que hay por lo del archivo, para los dos.',
+        h('label', { class: 'btn' }, 'Elegir archivo', h('input', { type: 'file', accept: '.json,application/json', hidden: true, onchange: restoreBackup }))),
     ]),
     // Avanzado: lo que cambia de despensa, plegado para no tocarlo sin querer.
     h('details', { class: 'group advanced', open: !!state.advOpen, ontoggle: (e) => { state.advOpen = e.target.open; } },
@@ -2279,7 +2898,7 @@ function applyTheme() {
 }
 
 function exportCSV() {
-  const cols = [['name', 'Producto'], ['brand', 'Marca'], ['pack', 'Envase'], ['quantity', 'Cantidad'], ['unit', 'Unidad'], ['location', 'Ubicación'],
+  const cols = [['section', 'Sección'], ['name', 'Producto'], ['brand', 'Marca'], ['pack', 'Envase'], ['quantity', 'Cantidad'], ['unit', 'Unidad'], ['location', 'Ubicación'],
     ['category', 'Categoría'], ['expiry', 'Vencimiento'], ['minStock', 'Stock mínimo'], ['open', 'Abierto'], ['notes', 'Notas']];
   const cell = (v) => {
     let s = v == null ? '' : String(v);
@@ -2289,11 +2908,103 @@ function exportCSV() {
   const rows = [...state.products].sort((a, b) => a.name.localeCompare(b.name, 'es')).map((p) => cols.map(([k]) =>
     cell(k === 'quantity' || k === 'minStock' ? String(p[k] ?? '').replace('.', ',') : k === 'expiry' && p.expiry ? fmtDate(p.expiry)
       : k === 'open' ? (isOpen(p) ? [fmtDate(p.open.at), p.open.loc].filter(Boolean).join(' en ') : '')
+      : k === 'section' ? sectionOf(p.name)
       : k === 'pack' ? packLabel(entryOf(p)) : p[k])).join(';'));
   const csv = '﻿' + [cols.map((c) => c[1]).join(';'), ...rows].join('\r\n');
-  const a = h('a', { href: URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' })), download: `despensa-${toISO(new Date())}.csv` });
+  download(`despensa-${toISO(new Date())}.csv`, csv, 'text/csv;charset=utf-8');
+}
+
+/* =========================================================================
+   Copia de seguridad: un archivo JSON con todo lo de la despensa (menos integrantes y código).
+   ========================================================================= */
+const BACKUP_HOUSEHOLD = ['name', 'settings', 'catalog', 'sections', 'art'];
+const BACKUP_LISTS = ['products', 'shopping', 'purchases'];
+
+function download(name, text, type) {
+  const a = h('a', { href: URL.createObjectURL(new Blob([text], { type })), download: name });
   a.click();
-  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+}
+
+/** Arma y baja la copia. Devuelve cuántas fotos grandes no se pudieron leer. */
+async function saveBackup(btn) {
+  if (!state.loaded || !state.household) { toast('Esperá a que termine de cargar.'); return null; }
+  if (btn) btn.disabled = true;
+  try {
+    const byId = (list) => Object.fromEntries(list.map(({ id, ...x }) => [id, x]));
+    const data = { app: 'despensa', version: 1, at: new Date().toISOString(), household: {}, thumbs: Object.fromEntries(state.thumbs), photos: {} };
+    for (const k of BACKUP_HOUSEHOLD) if (state.household[k] !== undefined) data.household[k] = state.household[k];
+    for (const k of BACKUP_LISTS) data[k] = byId(state[k]);
+    let missing = 0;
+    await Promise.all([...state.thumbs.keys()].map(async (key) => {
+      try { const p = await be.get(state.hid, 'photos', key); if (p?.d) data.photos[key] = p.d; } catch { missing++; }
+    }));
+    download(`despensa-copia-${toISO(new Date())}.json`, JSON.stringify(data), 'application/json');
+    toast(missing ? `Copia guardada, pero sin ${missing} foto${missing > 1 ? 's' : ''} en grande (no hay conexión).` : 'Copia guardada');
+    return missing;
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+/** Revisa el archivo y deja solo lo que la app conoce. null si no es una copia válida. */
+function readBackup(text) {
+  let d;
+  try { d = JSON.parse(text); } catch { return null; }
+  const obj = (x) => !!x && typeof x === 'object' && !Array.isArray(x);
+  if (d?.app !== 'despensa' || d.version !== 1 || !obj(d.household) || !BACKUP_LISTS.every((k) => obj(d[k]))) return null;
+  const okId = (id) => /^[\w-]{1,400}$/.test(id) && !/^__.*__$/.test(id);
+  const pick = (map, ok) => Object.fromEntries(Object.entries(obj(map) ? map : {}).filter(([id, x]) => okId(id) && ok(x)));
+  const image = (max) => (x) => typeof x === 'string' && x.startsWith('data:image/') && x.length < max;
+  const named = (x) => obj(x) && typeof x.name === 'string' && !!x.name.trim();
+  const hh = d.household;
+  const settings = { ...DEFAULT_SETTINGS, ...(obj(hh.settings) ? hh.settings : {}), minDefaultV2: true };
+  for (const k of ['categories', 'locations']) if (!Array.isArray(settings[k]) || !settings[k].length || !settings[k].every((x) => typeof x === 'string')) settings[k] = DEFAULT_SETTINGS[k];
+  return {
+    at: d.at,
+    household: {
+      name: typeof hh.name === 'string' && hh.name ? hh.name : 'Nuestra despensa', settings,
+      catalog: pick(hh.catalog, named), sections: pick(hh.sections, (x) => typeof x === 'string'), art: pick(hh.art, (x) => typeof x === 'string'),
+    },
+    products: pick(d.products, (x) => named(x) && Number.isFinite(Number(x.quantity))),
+    shopping: pick(d.shopping, named), purchases: pick(d.purchases, named),
+    thumbs: pick(d.thumbs, image(60000)), photos: pick(d.photos, image(700000)),
+  };
+}
+
+async function restoreBackup(e) {
+  const file = e.target.files?.[0];
+  e.target.value = '';
+  if (!file) return;
+  if (!state.loaded || !state.household) return toast('Esperá a que termine de cargar.');
+  if (!be.demo && !navigator.onLine) return toast('Para restaurar hace falta conexión.');
+  const data = readBackup(await file.text());
+  if (!data) return toast('Ese archivo no es una copia de Despensa.');
+  const count = (x) => Object.keys(x).length;
+  const when = data.at && !Number.isNaN(Date.parse(data.at)) ? new Date(data.at).toLocaleString('es-AR', { dateStyle: 'short', timeStyle: 'short', hourCycle: 'h23' }) : 'sin fecha';
+  if (!await ask({
+    title: '¿Restaurar esta copia?', ok: 'Restaurar', danger: true,
+    text: `Copia del ${when}. Todo lo de ahora se reemplaza, también para los demás. Antes se baja una copia de lo que hay hoy, por si querés volver.`,
+    list: [
+      `En la despensa: ${count(data.products)} (ahora ${state.products.length})`, `Productos, marcas y envases: ${count(data.household.catalog)} (ahora ${catalog().length})`,
+      `Compras registradas: ${count(data.purchases)} (ahora ${state.purchases.length})`, `Lista de compras: ${count(data.shopping)} (ahora ${state.shopping.length})`,
+      `Fotos: ${count(data.thumbs)} (ahora ${state.thumbs.size})`,
+    ],
+  })) return;
+  const missing = await saveBackup();
+  if (missing && !await ask({ title: 'La copia de ahora quedó incompleta', text: `No se pudieron leer ${missing} fotos en grande. ¿Restaurar igual?`, ok: 'Restaurar igual', danger: true })) return;
+
+  be.updateHousehold(state.hid, data.household);
+  for (const k of BACKUP_LISTS) {
+    const old = state[k].map((x) => x.id);
+    for (const id of old) if (!(id in data[k])) be.remove(state.hid, k, id);
+    for (const [id, x] of Object.entries(data[k])) be.set(state.hid, k, id, x);
+  }
+  for (const key of [...state.thumbs.keys()]) if (!(key in data.thumbs)) removePhoto(key);
+  const at = Date.now();
+  for (const [key, t] of Object.entries(data.thumbs)) be.set(state.hid, 'thumbs', key, { t, at });
+  for (const [key, d] of Object.entries(data.photos)) be.set(state.hid, 'photos', key, { d, at });
+  toast('Copia restaurada');
 }
 
 /* =========================================================================
@@ -2438,14 +3149,14 @@ function openPicker(q = '', note = '') {
 function renderPicker() {
   const raw = $('#pick-q').value.trim();
   const q = norm(raw);
-  const matches = catalog()
-    .filter((c) => !q || norm(c.name).includes(q) || norm(c.brand).includes(q))
+  const found = catalog()
+    .filter((c) => !q || matches(`${c.name} ${c.brand || ''} ${packLabel(c)} ${sectionOf(c.name)}`, q))
     .sort((a, b) => (q ? Number(!norm(a.name).startsWith(q)) - Number(!norm(b.name).startsWith(q)) : 0) || byUsual(a, b))
     .slice(0, 40);
-  const exact = matches.some((c) => norm(c.name) === q);
-  const rows = matches.map((c) => {
+  const exact = found.some((c) => norm(c.name) === q);
+  const rows = found.map((c) => {
     const inv = stockOf(c.key);
-    const t = thumbOf(c.name, c.brand);
+    const t = thumbOf(c.name, c.brand, c.key);
     return h('button', { type: 'button', class: 'row', onclick: () => pickProduct(c) },
       t ? h('span', { class: 'thumb' }, h('img', { src: t, alt: '' }))
         : h('span', { class: `thumb noimg art tone-${toneOf(c)}` }, artFace(c.name, c.category)),
@@ -2621,12 +3332,12 @@ function renderPhotoEdit() {
   const name = f.elements.name.value.trim();
   const brand = f.elements.brand.value.trim();
   const draft = state.photoDraft;
-  const src = draft ? draft.t : draft === null ? null : thumbOf(name, brand, state.prodKey);
+  const src = draft ? draft.t : draft === null || !state.prodKey ? null : thumbOf(name, brand, state.prodKey);
   const prev = $('#photo-preview');
   prev.hidden = !src;
   if (src) prev.querySelector('img').src = src;
   $('#photo-pick-text').textContent = src ? 'Cambiar foto del envase' : 'Foto del envase';
-  $('#photo-remove').hidden = !(draft || (draft === undefined && state.thumbs.has(state.prodKey || catKey(name, brand))));
+  $('#photo-remove').hidden = !(draft || (draft === undefined && !!state.prodKey && state.thumbs.has(state.prodKey)));
 }
 
 async function pickPhoto(e) {
@@ -2678,12 +3389,38 @@ async function saveEditor(e) {
   const close = () => $('#edit-dialog').close();
 
   if (state.editing) {
-    if (state.editing.open && row.quantity <= 0) row.open = null;
-    be.update(state.hid, 'products', state.editing.id, row);
-    remember(row, bought > 0);
-    if (bought > 0) recordPurchase(row, bought, price);
+    // Solo se escribe lo que se tocó: lo demás puede haberlo cambiado la otra persona mientras tanto.
+    const was = state.editing;
+    const now = state.products.find((p) => p.id === was.id);
+    if (!now) { close(); toast(`${name} ya no está en la despensa: lo sacaron mientras lo editabas.`); return; }
+    const stockOfItem = (p) => JSON.stringify(lotsPatch(lotsOf(p)));
+    const patch = {};
+    for (const k of ['unit', 'location', 'category', 'minStock', 'notes']) if ((row[k] ?? '') !== (was[k] ?? '')) patch[k] = row[k];
+    let stock = stockOfItem(row) !== stockOfItem(was);
+    if (stock && stockOfItem(now) !== stockOfItem(was)) {
+      const mine = await ask({
+        title: `${now.updatedBy && now.updatedBy !== state.user.name ? now.updatedBy : 'Otra persona'} cambió ${name}`,
+        text: `Mientras editabas, la cantidad pasó a ${fmtNum(now.quantity)} ${now.unit}. ¿Qué dejamos?`,
+        ok: `La mía (${fmtNum(row.quantity)})`, cancel: `La de ahora (${fmtNum(now.quantity)})`, dismiss: null,
+      });
+      if (mine == null) return;
+      stock = mine;
+    }
+    if (stock) {
+      Object.assign(patch, { lots: row.lots, quantity: row.quantity, expiry: row.expiry });
+      // Bajar la cantidad acá es consumir, igual que con el −.
+      const used = round(Number(now.quantity) - row.quantity);
+      if (used > 0 && !state.buying) {
+        patch.useLog = [...(now.useLog || []), [Date.now(), used]].slice(-40);
+        const { location, ...closed } = closeOpenPatch(now, row.quantity, true);
+        Object.assign(patch, closed, location && !patch.location ? { location } : {});
+      } else if (now.open && row.quantity <= 0) patch.open = null;
+    }
+    if (Object.keys(patch).length) saveProduct(was.id, patch);
+    if (Object.keys(patch).length) remember({ ...now, ...patch }, stock && bought > 0);
+    if (stock && bought > 0) recordPurchase({ ...now, ...patch }, bought, price);
     close();
-    toast('Guardado');
+    toast(Object.keys(patch).length ? 'Guardado' : 'Sin cambios');
     return;
   }
 
@@ -2722,17 +3459,21 @@ function deleteEditing() {
   toast(`Eliminado: ${p.name}`, 'Deshacer', () => be.set(state.hid, 'products', id, data));
 }
 
-function addEditingToList() {
-  const p = state.editing;
-  if (!p) return;
-  if (addToList(p)) $('#edit-dialog').close();
+/** Guarda lo que se estaba editando y lo manda a compras. */
+async function addEditingToList() {
+  const id = state.editing?.id;
+  if (!id) return;
+  await saveEditor({ preventDefault() {}, target: $('#edit-form') });
+  if ($('#edit-dialog').open) return; // no se guardó (faltó algo o cancelaron)
+  const p = state.products.find((x) => x.id === id);
+  if (p) addToList(p);
 }
 
 /** Manda un producto de la despensa a la lista de compras. */
 function addToList(p) {
   if (inList(p)) { toast('Ya está en la lista.'); return false; }
   const id = be.add(state.hid, 'shopping', {
-    name: p.name, quantity: toBuy(p), unit: p.unit, productId: p.id,
+    name: p.name, brand: p.brand || '', key: keyOf(p), quantity: toBuy(p), unit: p.unit, productId: p.id,
     addedBy: state.user.name, createdAt: Date.now(),
   });
   toast(`${p.name}: a compras`, 'Deshacer', () => be.remove(state.hid, 'shopping', id));
@@ -2762,6 +3503,11 @@ function openProductEditor(c, prefill = {}, note = '', opts = {}) {
   fillSelect(f.elements.location, s.locations, v.location);
   fillUnitSelect(f.elements.unit, isBulkPack(v.pack) ? BULK_UNITS : Object.keys(UNITS), v.unit);
   for (const k of ['name', 'brand', 'pack', 'size', 'barcode', 'notes', 'location', 'category']) f.elements[k].value = v[k] ?? '';
+
+  // La sección es del producto (nombre): se completa sola con la que ya tiene o la sugerida.
+  f.elements.section.value = sectionFor(v.name, !c);
+  f.elements.section.dataset.auto = f.elements.section.value;
+  fillSectionList();
 
   const brands = [...new Set([...state.products, ...catalog()].map((x) => x.brand).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'es'));
   $('#brand-list').replaceChildren(...brands.map((b) => h('option', { value: b })));
@@ -2808,6 +3554,9 @@ function syncProductForm() {
   const f = $('#product-form');
   syncBulkFields();
   renderPhotoEdit();
+  // Mientras no se la toque, la sección sigue al nombre.
+  const sec = f.elements.section;
+  if (sec.value === sec.dataset.auto && document.activeElement !== sec) sec.value = sec.dataset.auto = sectionFor(f.elements.name.value, !state.prodKey);
   const v = (k) => f.elements[k].value.trim();
   const pres = { pack: v('pack'), size: isBulkPack(v('pack')) ? '' : v('size') };
   const clash = v('name') && sameVariant(v('name'), v('brand'), pres, state.prodKey, true);
@@ -2825,7 +3574,7 @@ const clashText = (c) => packLabel(c)
   ? `Ya está ${c.brand || 'sin marca'} en ${packLabel(c)}. Si es otra presentación, cambiá el envase o el contenido.`
   : `Ya está ${c.brand || 'sin marca'} sin envase. Si es otra presentación, completá el envase o el contenido.`;
 
-function submitProduct(e) {
+async function submitProduct(e) {
   e.preventDefault();
   const f = e.target;
   const val = (k) => f.elements[k].value.trim();
@@ -2841,6 +3590,30 @@ function submitProduct(e) {
   const cat = state.household?.catalog || {};
   const clash = sameVariant(name, data.brand, data, oldKey, true);
   if (clash) { toast(clashText(clash)); return; }
+
+  // Cambió en qué se cuenta: lo que hay se convierte (kg ↔ g, l ↔ ml) o se pregunta cuánto es.
+  const inv = oldKey ? stockOf(oldKey) : null;
+  let conv = null;
+  if (inv && inv.unit !== data.unit) {
+    let factor = unitFactor(inv.unit, data.unit);
+    if (factor == null && isOut(inv)) conv = { unit: data.unit, minStock: 0, useLog: [] };
+    else if (factor == null) {
+      const have = Number(inv.quantity);
+      const each = countable(inv.unit) ? sizeIn(data.size, data.unit) : sizeIn(data.size, inv.unit);
+      const guess = !each ? '' : countable(inv.unit) ? round(have * each) : countable(data.unit) ? Math.max(1, Math.round(have / each)) : '';
+      const ans = await ask({
+        title: `¿Cuánto hay en ${unitPlural(data.unit)}?`,
+        text: `${name} se contaba en ${unitPlural(inv.unit)} (hay ${fmtNum(have)}). Poné cuánto es en ${unitPlural(data.unit)}.`,
+        input: { value: guess === '' ? '' : String(guess).replace('.', ','), placeholder: 'Cantidad' }, ok: 'Guardar',
+      });
+      if (ans == null) return;
+      if (!(num(ans) > 0)) { toast('Poné una cantidad mayor a 0.'); return; }
+      factor = num(ans) / have;
+    }
+    if (!conv) conv = convertPatch(inv, data.unit, factor);
+    if (conv.minStock !== undefined) data.minStock = conv.minStock;
+  }
+
   let key;
   if (!oldKey) {
     key = variantKey(name, data.brand, data);
@@ -2849,8 +3622,14 @@ function submitProduct(e) {
   } else {
     // Arrastra lo que está en la despensa, el historial de compras y la lista.
     key = rekeyProduct(oldKey, data, { photo: false, strict: true }) || oldKey;
+    if (conv) {
+      saveProduct(inv.id, conv);
+      state.shopping.filter((x) => x.productId === inv.id).forEach((x) => be.update(state.hid, 'shopping', x.id, { unit: data.unit, quantity: toBuy({ ...inv, ...conv }) }));
+    }
   }
   applyPhotoDraft(key, oldKey);
+  const section = sectionName(val('section'));
+  if (section !== sectionOf(name) || !oldKey) setSections({ [name]: section });
   // La categoría es del producto: la toman todas sus marcas y presentaciones.
   const recat = setFamilyCategory(siblingsOf(name).filter((c) => c.key !== oldKey && c.key !== key), data.category);
   const ckey = ckeyFor(key, data.name, data.brand) || '';
@@ -2863,7 +3642,19 @@ function submitProduct(e) {
   if ($('#edit-dialog').open && !state.picking && (!oldKey || editKey() === oldKey)) {
     for (const k of ['name', 'brand', 'category', 'unit', 'barcode', 'notes']) ef.elements[k].value = fields[k] ?? '';
     ef.elements.ckey.value = ckey;
-    if (state.editing) state.editing = { ...state.editing, ...fields, ckey: ckey || null };
+    if (state.editing) state.editing = { ...state.editing, ...fields, ckey: ckey || null, ...conv };
+    if (conv && state.editing) {
+      // La cantidad del formulario pasa a la unidad nueva.
+      const lots = lotsOf(state.editing);
+      ef.elements.quantity.value = state.editing.quantity;
+      ef.elements.expiry.value = state.editing.expiry || '';
+      ef.elements.alertOn.checked = Number(state.editing.minStock) > 0;
+      if (state.editing.minStock) ef.elements.minStock.value = state.editing.minStock;
+      setLotMode(lots.length > 1 ? lots : null);
+      state.buying = false;
+      $('#price-field').hidden = true;
+      updatePriceHint();
+    }
     syncAlertRow();
     if (state.lotMode) syncLotsLegend();
     renderProdCard();
@@ -2871,7 +3662,7 @@ function submitProduct(e) {
   if (opts.thenStock) {
     openEditor(null, { ...data, ckey, minStock: Number(cat[oldKey]?.minStock ?? S().minStockDefault) }, '', { fresh: true });
   } else {
-    toast(`${oldKey ? 'Producto guardado' : `Producto creado: ${name}`}${recat ? ` · categoría ${data.category} en todas sus marcas` : ''}`);
+    toast(conv && conv.quantity ? `Guardado: ahora hay ${fmtNum(conv.quantity)} ${data.unit}` : `${oldKey ? 'Producto guardado' : `Producto creado: ${name}`}${recat ? ` · categoría ${data.category} en todas sus marcas` : ''}`);
   }
 }
 
