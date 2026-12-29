@@ -200,8 +200,9 @@
         </div>
       </div>
 
-      <label class="field">Nombre<input name="name" required autocomplete="off" placeholder="Ej: Leche entera"></label>
-      <label class="field">Marca<input name="brand" autocomplete="off" placeholder="Opcional" list="brand-list"></label>
+      <label class="field">Sección<input name="section" autocomplete="off" placeholder="Opcional. Ej: Gaseosas" list="section-list"></label>
+      <label class="field">Producto o tipo<input name="name" required autocomplete="off" placeholder="Ej: Tónica"></label>
+      <label class="field">Marca<input name="brand" autocomplete="off" placeholder="Opcional. Ej: Schweppes" list="brand-list"></label>
       <datalist id="brand-list"></datalist>
       <p class="hint" id="brand-hint" hidden></p>
       <button type="button" class="link small" id="product-variant" hidden>+ Otra marca o presentación (lata, paquete, tamaño…)</button>
@@ -230,6 +231,8 @@
       </div>
     </form>
   </dialog>
+
+  <datalist id="section-list"></datalist>
 
   <!-- Foto en grande -->
   <dialog id="photo-dialog" class="photo-dialog">

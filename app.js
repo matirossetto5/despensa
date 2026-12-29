@@ -665,6 +665,7 @@ function renderInventory() {
         [['location', 'Por ubicación'], ['category', 'Por categoría'], ['expiry', 'Por vencimiento'], ['name', 'Por nombre'], ['recent', 'Recientes']]
           .map(([v, t]) => h('option', { value: v, selected: v === state.sort }, t)))),
     h('div', { class: 'chips', id: 'inv-chips' }),
+    h('div', { id: 'inv-fix' }),
     h('div', { id: 'inv-list' }),
   ]);
 
@@ -695,6 +696,9 @@ function renderInventory() {
       h('button', { class: `chip${state.status === 'open' ? ' active' : ''}`, onclick: () => { state.status = state.status === 'open' ? 'all' : 'open'; renderInventory(); } },
         'Abiertos ', h('span', { class: 'muted' }, nOpen)));
   }
+
+  // Todavía no se usan secciones: se ofrece ordenar todo de una vez.
+  $('#inv-fix').replaceChildren(...(state.loaded && offerSections() ? [sectionsBox()] : []));
 
   const list = $('#inv-list');
   if (!state.loaded) { list.replaceChildren(h('div', { class: 'empty' }, h('p', {}, 'Cargando…'))); return; }
@@ -728,7 +732,7 @@ const atLoc = (p, l) => p.location === l || (isOpen(p) && p.open.loc === l);
 function filterProducts() {
   const q = norm(state.q);
   return state.products.filter((p) =>
-    (!q || norm(p.name).includes(q) || norm(p.brand).includes(q)) &&
+    (!q || norm(`${p.name} ${p.brand || ''} ${sectionOf(p.name)}`).includes(q)) &&
     (!state.loc || atLoc(p, state.loc)) &&
     (state.status === 'all' ||
       (state.status === 'open' && isOpen(p)) ||
@@ -742,8 +746,9 @@ function groupProducts(items) {
   const sort = state.status === 'soon' || state.status === 'expired' ? 'expiry' : state.sort;
   if (sort === 'location' || sort === 'category') {
     const order = sort === 'location' ? S().locations : S().categories;
-    const keys = [...new Set([...order, ...items.map((p) => p[sort])])];
-    return keys.map((k) => [k, items.filter((p) => p[sort] === k).sort(byName)]).filter(([, g]) => g.length);
+    const of = new Map(items.map((p) => [p, sort === 'category' && sectionOf(p.name) ? shownCategory(p.name) : p[sort]]));
+    const keys = [...new Set([...order, ...of.values()])];
+    return keys.map((k) => [k, items.filter((p) => of.get(p) === k).sort(byName)]).filter(([, g]) => g.length);
   }
   const cmp = {
     expiry: (a, b) => (a.expiry || '9999').localeCompare(b.expiry || '9999') || byName(a, b),
@@ -753,8 +758,12 @@ function groupProducts(items) {
   return [[null, [...items].sort(cmp)]];
 }
 
-/** Fila de la despensa. variant: dentro de un producto con varias marcas (título = marca). */
-function productRow(p, { variant = false } = {}) {
+/**
+ * Fila de la despensa. variant: dentro de un producto con varias marcas (título = marca).
+ * section: dentro de una sección (título = tipo, sin repetir la sección).
+ * deep: marca de un tipo que ya está dentro de una sección. sameBrand: misma marca que la fila de arriba.
+ */
+function productRow(p, { variant = false, section = '', deep = false, sameBrand = false } = {}) {
   const d = daysUntil(p.expiry);
   const warnDays = S().expiryWarnDays;
   const tags = [];
@@ -775,19 +784,20 @@ function productRow(p, { variant = false } = {}) {
   const dated = lots.filter((l) => l.e);
   const where = state.sort === 'location' || state.loc ? null : p.location;
   const dl = daysLeft(p);
-  const pres = isBulk(p) ? 'A granel' : entryOf(p)?.size;
+  // Entre las marcas de un tipo se ve el envase completo (lata, botella…): es lo que las distingue.
+  const pres = isBulk(p) ? 'A granel' : variant ? packLabel(entryOf(p)) : entryOf(p)?.size;
   const sub = [
-    variant ? pres : [p.brand, pres].filter(Boolean).join(' '), where,
+    variant || (section && titleInSection(p, section) === p.brand) ? pres : [p.brand, pres].filter(Boolean).join(' '), where,
     isOpen(p) && p.open.loc ? `abierto en ${p.open.loc}` : null,
     p.expiry && d > warnDays ? `vence ${fmtDate(p.expiry)}` : null,
     dated.length > 1 ? `${lots.length} tandas` : null,
     dl != null && dl > 5 ? `alcanza ~${dl} d` : null,
   ].filter(Boolean).join(' · ');
   const label = [p.name, variant ? p.brand : null].filter(Boolean).join(' ');
-  return h('div', { class: `row${isOut(p) ? ' out' : ''}${variant ? ' variant' : ''}` },
+  return h('div', { class: `row${isOut(p) ? ' out' : ''}${variant || section ? ' variant' : ''}${deep ? ' deep' : ''}${sameBrand ? ' same-brand' : ''}` },
     thumbEl(p, { slot: variant, onEmpty: () => (variant && entryOf(p) ? openProductEditor(entryOf(p)) : openEditor(p)) }),
     h('button', { class: 'row-main', 'aria-label': `Editar ${label}`, onclick: () => openEditor(p) },
-      h('div', { class: 'row-title' }, variant ? p.brand || 'Sin marca' : p.name),
+      h('div', { class: 'row-title' }, variant ? p.brand || 'Sin marca' : section ? titleInSection(p, section) : p.name),
       sub ? h('div', { class: 'row-sub' }, sub) : null,
       tags.length ? h('div', { class: 'row-tags' }, tags.map(([tone, t]) => h('span', { class: `tag ${tone}` }, t))) : null),
     isOut(p)
@@ -804,8 +814,8 @@ function productRow(p, { variant = false } = {}) {
 }
 
 /**
- * Filas de un grupo de la despensa: las marcas de un mismo producto van juntas (como en
- * Productos) y los agotados, al final. Por vencimiento o recientes se respeta ese orden.
+ * Filas de un grupo de la despensa: los productos de una misma sección van juntos, igual que
+ * las marcas de un mismo producto, y los agotados, al final. Por vencimiento o recientes se respeta ese orden.
  */
 function inventoryRows(items) {
   const outLast = (list) => [...list.filter((p) => !isOut(p)), ...list.filter(isOut)];
@@ -813,20 +823,42 @@ function inventoryRows(items) {
   if (sort === 'expiry' || sort === 'recent') return outLast(items).map((p) => productRow(p));
   const fams = new Map();
   for (const p of items) { const n = norm(p.name); if (!fams.has(n)) fams.set(n, []); fams.get(n).push(p); }
-  const list = [...fams.values()].map(outLast);
   const done = (f) => f.every(isOut);
-  return [...list.filter((f) => !done(f)), ...list.filter(done)].flatMap((f) => {
-    if (f.length === 1) return [productRow(f[0])];
-    const brands = new Set(f.map((p) => norm(p.brand))).size;
-    const summary = stockSummaryOf(f);
+  const head = (title, category, sub, list, cls = 'family', name = title) => {
+    const summary = stockSummaryOf(list);
+    return h('div', { class: `row ${cls}${done(list) ? ' out' : ''}` },
+      artEl(name, category),
+      h('div', { class: 'row-main' },
+        h('div', { class: 'row-title' }, title),
+        h('div', { class: 'row-sub' }, sub)),
+      h('div', { class: 'stock' }, h('b', {}, summary || 'Agotado'), summary ? 'en total' : null));
+  };
+  const outLastFams = (list) => [...list.filter((f) => !done(f)), ...list.filter(done)];
+  // Las marcas de un tipo, con los envases de cada una juntos.
+  const brandRows = (f, opts) => outLast([...f].sort((a, b) => (a.brand || '').localeCompare(b.brand || '', 'es')))
+    .map((p, i, l) => productRow(p, { variant: true, sameBrand: i > 0 && norm(l[i - 1].brand) === norm(p.brand) && isOut(l[i - 1]) === isOut(p), ...opts }));
+  const brandsText = (f) => {
+    const n = new Set(f.map((p) => norm(p.brand))).size;
+    return n > 1 ? `${n} marcas` : [f[0].brand, `${f.length} envases`].filter(Boolean).join(' · ');
+  };
+  const blocks = sectionBlocks([...fams.values()], (f) => f[0].name);
+  const out = (b) => b.fams.every(done);
+  return [...blocks.filter((b) => !out(b)), ...blocks.filter(out)].flatMap(({ section, fams: fs }) => {
+    if (!section) {
+      const f = fs[0];
+      if (f.length === 1) return [productRow(f[0])];
+      const sec = sectionOf(f[0].name);
+      return [head(f[0].name, f[0].category, (sec && norm(sec) !== norm(f[0].name) ? `${sec} · ` : '') + brandsText(f), f), ...brandRows(f)];
+    }
+    // Sección → tipo → marca → envase. Un tipo con una sola marca y envase va en una fila.
     return [
-      h('div', { class: `row family${done(f) ? ' out' : ''}` },
-        artEl(f[0].name, f[0].category),
-        h('div', { class: 'row-main' },
-          h('div', { class: 'row-title' }, f[0].name),
-          h('div', { class: 'row-sub' }, brands > 1 ? `${brands} marcas` : `${f.length} presentaciones`)),
-        h('div', { class: 'stock' }, h('b', {}, summary || 'Agotado'), summary ? 'en total' : null)),
-      ...f.map((p) => productRow(p, { variant: true })),
+      head(section, fs[0][0].category, `${fs.length} tipos`, fs.flat()),
+      ...outLastFams(fs).flatMap((f) => {
+        const { name, category } = f[0];
+        if (f.length === 1) return [productRow(f[0], { section })];
+        if (norm(name) === norm(section)) return brandRows(f);
+        return [head(nameInSection(name, section), category, brandsText(f), f, 'family variant', name), ...brandRows(f, { deep: true })];
+      }),
     ];
   });
 }
@@ -867,7 +899,8 @@ function renderCatalog() {
   const withBulk = all.filter((c) => BULK_RE.test(c.brand || ''));
   // Productos con marcas en distintas categorías (la categoría es del producto, no de cada marca).
   const mixed = familiesOf(all).filter((f) => new Set(f.map((c) => c.category || 'Otros')).size > 1);
-  $('#cat-fix').replaceChildren(...(withOpen.length && !brandsView ? [h('div', { class: 'fix-box' },
+  $('#cat-fix').replaceChildren(...(offerSections() && !brandsView ? [sectionsBox()] : []),
+  ...(withOpen.length && !brandsView ? [h('div', { class: 'fix-box' },
     h('div', {},
       h('b', {}, `${withOpen.length} producto${withOpen.length > 1 ? 's tienen' : ' tiene'} “abierto” en la marca`),
       h('small', {}, 'Ahora eso se marca en la despensa con “Lo abrí”. Se limpia la marca y queda marcado como abierto.')),
@@ -919,10 +952,11 @@ function renderCatalog() {
     chips.unshift(h('button', { class: 'chip active', 'aria-label': 'Quitar filtro de marca', onclick: () => { state.cbrand = ''; renderCatalog(); } },
       state.cbrand === NO_BRAND ? 'Sin marca' : state.cbrand, ' ', icon('x', 13)), h('span', { class: 'chip-sep' }));
   }
+  chips.push(h('span', { class: 'chip-sep' }), h('button', { class: 'chip', onclick: openSections }, icon('sort', 13), ' Secciones'));
   $('#cat-chips').replaceChildren(...chips);
 
   const q = norm(state.cq);
-  const items = pool.filter((c) => (!q || norm(`${c.name} ${c.brand} ${packLabel(c)} ${c.notes || ''}`).includes(q)) && pass[state.cfilter || ''](c));
+  const items = pool.filter((c) => (!q || norm(`${c.name} ${c.brand} ${packLabel(c)} ${c.notes || ''} ${sectionOf(c.name)}`).includes(q)) && pass[state.cfilter || ''](c));
   if (!items.length) {
     list.replaceChildren(h('div', { class: 'empty' }, icon('search', 36), h('p', {}, 'Ningún producto coincide.'),
       h('div', { class: 'inline', style: 'justify-content:center;margin-top:12px' },
@@ -933,11 +967,14 @@ function renderCatalog() {
 
   // Producto → sus marcas y presentaciones, todas juntas (aunque alguna tenga otra categoría).
   const byName = (a, b) => a[0].name.localeCompare(b[0].name, 'es');
-  const rows = (fams) => fams.flatMap(familyRows);
+  // Las de una misma sección van juntas (salvo por más comprados o recientes, que respetan ese orden).
+  const rows = (fams) => sectionBlocks(fams, (f) => f[0].name).flatMap(({ section, fams: fs }) => (section
+    ? [sectionBand(section, fs.length), ...fs.flatMap((f) => familyRows(f, section)).map((el) => { el.classList.add('in-section'); return el; })]
+    : fs.flatMap((f) => familyRows(f))));
   const sort = state.csort;
   if (sort === 'category') {
     const fams = familiesOf(items);
-    const catOf = new Map(fams.map((f) => [f, familyCategory(siblingsOf(f[0].name))]));
+    const catOf = new Map(fams.map((f) => [f, shownCategory(f[0].name)]));
     const cats = [...new Set([...S().categories, ...catOf.values()])];
     list.replaceChildren(...cats
       .map((cat) => [cat, fams.filter((f) => catOf.get(f) === cat).sort(byName)])
@@ -951,7 +988,7 @@ function renderCatalog() {
     recent: (f) => -Math.max(...f.map((c) => c.lastUsed || c.since || 0)),
   }[sort];
   const fams = familiesOf(items).sort((a, b) => (score ? score(a) - score(b) : 0) || byName(a, b));
-  list.replaceChildren(group(null, rows(fams)));
+  list.replaceChildren(group(null, score ? fams.flatMap((f) => familyRows(f)) : rows(fams)));
 }
 
 const NO_BRAND = '\u0000';
@@ -996,16 +1033,17 @@ function stockCell(c) {
     : h('button', { class: 'btn', 'aria-label': `Agregar ${label} a la despensa`, onclick: () => pickProduct(c) }, icon('plus', 16), 'Despensa');
 }
 
-/** Un producto: arriba el producto, abajo cada marca y presentación. */
-function familyRows(f) {
+/** Un producto: arriba el producto, abajo cada marca y presentación. section: si ya está dentro de esa sección. */
+function familyRows(f, section = '') {
   const head = f[0];
   const all = siblingsOf(head.name);
   const nBrands = new Set(all.map((c) => norm(c.brand))).size;
   const nPres = all.length;
   const summary = stockSummary(all);
-  const sub = nBrands > 1
+  const sec = section ? '' : sectionOf(head.name);
+  const sub = (sec && norm(sec) !== norm(head.name) ? `${sec} · ` : '') + (nBrands > 1
     ? `${nBrands} marcas${nPres > nBrands ? ` · ${nPres} presentaciones` : ''}`
-    : nPres > 1 ? `1 marca · ${nPres} presentaciones` : '1 marca';
+    : nPres > 1 ? `1 marca · ${nPres} presentaciones` : '1 marca');
   const add = () => openProductEditor(null, {
     name: head.name, category: familyCategory(all), unit: head.unit, location: head.location,
   }, `Otra marca o presentación de ${head.name}.`);
@@ -1050,6 +1088,7 @@ function openFamily(name) {
   const nameIn = h('input', { name: 'name', value: head.name, autocomplete: 'off', required: true });
   const catSel = h('select', { name: 'category' });
   fillSelect(catSel, S().categories, category);
+  const secIn = sectionInput(sectionOf(head.name));
   let art = artEl(head.name, category);
   const refreshArt = () => { const n = artEl(head.name, catSel.value); n.onclick = pickHere; art.replaceWith(n); art = n; };
   const pickHere = () => pickArt(head.name, catSel.value, refreshArt);
@@ -1087,8 +1126,12 @@ function openFamily(name) {
       for (const c of list) rekeyProduct(c.key, { name: next, category: cat });
     }
     const target = others.length ? others[0].name : next;
+    // Al unirse con otro producto queda la sección de ese, salvo que se haya escrito una.
+    const sec = sectionName(secIn.value);
+    const moved = sec !== sectionOf(target) && !(others.length && sec === sectionOf(head.name));
+    if (moved) setSections({ [target]: sec });
     const n = setFamilyCategory(siblingsOf(target), cat);
-    toast(others.length ? `Unido con ${target}` : renamed ? `Ahora se llama ${target}` : n ? `Categoría: ${cat}` : 'Sin cambios');
+    toast(others.length ? `Unido con ${target}` : renamed ? `Ahora se llama ${target}` : n ? `Categoría: ${cat}` : moved ? (sec ? `Sección: ${sec}` : 'Sin sección') : 'Sin cambios');
   };
 
   const remove = async () => {
@@ -1111,6 +1154,7 @@ function openFamily(name) {
     h('div', { class: 'family-top' }, art,
       h('label', { class: 'field' }, 'Nombre', nameIn)),
     h('label', { class: 'field' }, 'Categoría (de todas sus marcas)', catSel),
+    h('label', { class: 'field' }, 'Sección', secIn),
     h('div', { class: 'field' }, `Marcas y presentaciones (${list.length})`,
       h('div', { class: 'pick-list' }, ...list.map(variantRow))),
     h('button', { type: 'button', class: 'link small', onclick: go(() => openProductEditor(null, {
@@ -1526,7 +1570,7 @@ function toneOf(p) {
 const BEAN = 'bean'; // grano de café (dibujo propio: no hay emoji)
 const ART_WORDS = [
   ['pasta dental|cepillo', '🪥'], ['papel higienico|servilleta|rollo de cocina', '🧻'], ['dulce de leche|mermelada|miel', '🍯'],
-  ['agua tonica|gaseosa|coca|soda|tonica|sprite|fanta', '🥤'], ['cafe', BEAN], ['yerba|mate(?![a-zñ])', '🧉'], ['te(?![a-zñ])', '🍵'],
+  ['agua tonica|gaseosa|coca|soda|tonica|sprite|fanta|pepsi|7up|lima limon|cola(?![a-zñ])', '🥤'], ['cafe', BEAN], ['yerba|mate(?![a-zñ])', '🧉'], ['te(?![a-zñ])', '🍵'],
   ['leche|yogur', '🥛'], ['queso', '🧀'], ['manteca', '🧈'], ['crema', '🥛'], ['huevo', '🥚'],
   ['harina|trigo|salvado', '🌾'], ['arroz', '🍚'], ['fideo|spaghetti|tallarin|pasta|ravioles|ñoqui', '🍝'],
   ['pan(?:es)?(?![a-zñ])|tostada|pan rallado', '🍞'], ['galletit|galleta|biscochit|bizcochit', '🍪'], ['chocolate|cacao|bombon', '🍫'],
@@ -1538,7 +1582,7 @@ const ART_WORDS = [
   ['zanahoria', '🥕'], ['choclo|maiz|polenta', '🌽'], ['lechuga|espinaca|acelga|verdura', '🥬'], ['palta', '🥑'],
   ['manzana', '🍎'], ['banana', '🍌'], ['limon', '🍋'], ['naranja|mandarina', '🍊'], ['frutilla', '🍓'], ['uvas?(?![a-zñ])|pasas?(?![a-zñ])', '🍇'],
   ['avena|cereal|granola|copos', '🥣'], ['sopa|caldo', '🍲'], ['pizza|prepizza', '🍕'], ['helado', '🍨'],
-  ['mayonesa|ketchup|mostaza|aderezo', '🫙'], ['pimienta|oregano|condimento|especia|pimenton|comino', '🌿'],
+  ['mayonesa|ketchup|kepchup|mostaza|aderezo', '🫙'], ['conserva|palmito', '🥫'], ['infusion', '☕'], ['postre|flan', '🍮'], ['frutos secos|semilla|garrapinada', '🥜'], ['dulces y', '🍯'], ['aguas y', '💧'], ['pimienta|oregano|condimento|especia|pimenton|comino', '🌿'],
   ['cerveza', '🍺'], ['vino', '🍷'], ['jugo', '🧃'], ['agua', '💧'], ['hielo', '🧊'],
   ['jabon', '🧼'], ['esponja|virulana', '🧽'], ['detergente|lavandina|limpiador|suavizante|shampoo|acondicionador|desodorante|cif|lysoform', '🧴'],
 ].map(([w, a]) => [new RegExp(`(^|[^a-zñ])(${w})`), a]);
@@ -1590,6 +1634,295 @@ function pickArt(name, category, onDone) {
       h('button', { type: 'button', class: 'btn primary', onclick: () => done(undefined) }, 'Listo'))));
   dlg.addEventListener('cancel', (e) => { e.preventDefault(); done(undefined); });
   dlg.addEventListener('click', (e) => { if (e.target === dlg) done(undefined); });
+  document.body.append(dlg);
+  dlg.showModal();
+}
+
+/* =========================================================================
+   Secciones: un nivel arriba del producto (Fideos → dedalitos, tirabuzón, ramen…).
+   Son del producto (nombre), no de cada marca: household.sections.{clave del nombre}.
+   '' = se eligió dejarlo sin sección; sin guardar = todavía no se ordenó.
+   Una sección con un solo producto a la vista no lleva encabezado.
+   ========================================================================= */
+/** Sugerencias: gana la palabra que aparece primero en el nombre ("Galletitas con chocolate" → Galletitas). */
+const SECTION_WORDS = [
+  ['Aderezos', 'mayonesa|ketchup|kepchup|mostaza|salsa golf|salsa (?:de )?soja|salsa (?:de )?ostras|salsa barbacoa|barbacoa|savora|aderezos?'],
+  ['Fideos', 'fideos?|spaghettis?|espaguetis?|tallarin(?:es)?|mostachol(?:es)?|tirabuzon(?:es)?|ramen|pastas?(?! dental)|ravioles|noquis|capelet\\w*|lasagna'],
+  ['Arroz', 'arroz|risotto'],
+  ['Harinas', 'harinas?|premezcla|maicena|fecula|semola|polenta|salvado|pan rallado|rebozador'],
+  ['Legumbres', 'lentejas?|garbanzos?|porotos?|arvejas? partidas'],
+  ['Aceites y vinagres', 'aceites?|fritolim|rocio vegetal|vinagres?|aceto'],
+  ['Salsas y tomate', 'salsas?|pure (?:de )?tomate|tomates? (?:triturado|perita|cubeteado|(?:en )?lata)|pulpa (?:de )?tomate|extracto (?:de )?tomate|pomarola|filetto'],
+  ['Conservas', 'conservas?|lomitos de atun|atun|caballa|sardinas?|jurel|palmitos|arvejas?|choclo|jardinera|(?:garbanzos?|lentejas?|porotos?) (?:en )?lata|aceitunas?|pickles'],
+  ['Galletitas', 'galletitas?|galletas?|cerealitas|bizcoch\\w*|biscochit\\w*|tostad(?:as?|itas?)|grisines|oblea'],
+  ['Chocolates y golosinas', 'chocolates?|bombon(?:es)?|alfajor(?:es)?|caramelos?|chicles?|gomitas|turron(?:es)?'],
+  ['Frutos secos y semillas', 'almendras?|garrapinadas?|nuez|nueces|mani|castanas?|pistachos?|pasas?|frutos secos|semillas?'],
+  ['Dulces y mermeladas', 'dulce de|mermeladas?|miel|jaleas?'],
+  ['Azúcar y edulcorantes', 'azucar|edulcorantes?|stevia'],
+  ['Condimentos', 'sal|pimienta|oregano|condimentos?|especias?|pimenton|comino|provenzal|curry|curcuma|aji molido|laurel|canela|nuez moscada|albahaca|ajo en polvo'],
+  ['Infusiones', 'cafe|te|yerba|mate cocido|capsulas?'],
+  ['Leches', 'leches?'],
+  ['Quesos', 'quesos?|muzzarella|mozzarella'],
+  ['Yogures', 'yogur(?:es)?'],
+  ['Postres', 'postres?|flan(?:es)?|gelatinas?'],
+  ['Cereales', 'avena|cereal(?:es)?|granola|copos'],
+  ['Caldos y sopas', 'caldos?|sopas?'],
+  ['Snacks', 'papas fritas|palitos|chizitos?|nachos?|pochoclos?|snacks?'],
+  ['Panes', 'pan|panes|prepizzas?|tapas?|rapiditas?|tortillas?'],
+  ['Gaseosas', 'gaseosas?|coca|pepsi|sprite|fanta|7up|seven up|paso de los toros|schweppes|tonica|agua tonica|cola|lima limon'],
+  ['Aguas y jugos', 'agua|soda|jugos?|terma|amargo'],
+  ['Bebidas con alcohol', 'cervezas?|vinos?|fernet|gin|vodka|ron|whisky|aperol|campari|vermut'],
+  ['Limpieza de la ropa', 'jabon en polvo|jabon liquido|jabon para ropa|suavizante|quitamanchas'],
+  ['Limpieza', 'detergente|desodorante (?:para|de) pisos?|lavandina|limpia\\w*|esponjas?|virulana|desinfectante|trapos?|cif|lysoform|desengrasante|bolsas? de (?:residuo|basura|consorcio)\\w*'],
+  ['Papel', 'papel higienico|servilletas?|rollos? (?:de )?cocina|panuelos?'],
+  ['Higiene personal', 'jabon|shampoo|acondicionador|desodorante|pasta dental|gillet\\w*|repuestos? gillet\\w*|afeitadoras?|cepillos?|algodon|hisopos'],
+].map(([s, w]) => [s, new RegExp(`(^|[^a-z0-9])(${w})(?![a-z0-9])`)]);
+
+const sectionOf = (name) => state.household?.sections?.[artKey(name)] || '';
+const hasSection = (name) => typeof state.household?.sections?.[artKey(name)] === 'string';
+/** Las secciones en uso, de la A a la Z. */
+const sectionsInUse = () => [...new Set(catalog().map((c) => sectionOf(c.name)).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'es'));
+
+/** Lo escrito, con la forma de la sección que ya existe ("fideos" → "Fideos"). */
+function sectionName(raw) {
+  const v = (raw || '').trim().replace(/\s+/g, ' ');
+  if (!v) return '';
+  return [...sectionsInUse(), ...SECTION_WORDS.map(([s]) => s)].find((s) => norm(s) === norm(v)) || v.charAt(0).toUpperCase() + v.slice(1);
+}
+
+/** Sección sugerida por el nombre (o '' si no se reconoce). */
+function suggestSection(name) {
+  const n = norm(name);
+  const own = sectionsInUse().find((s) => norm(s) === n);
+  if (own) return own;
+  let best = null;
+  for (const [section, re] of SECTION_WORDS) {
+    const m = re.exec(n);
+    if (!m) continue;
+    const at = m.index + m[1].length;
+    if (!best || at < best.at || (at === best.at && m[2].length > best.len)) best = { section, at, len: m[2].length };
+  }
+  return best?.section || '';
+}
+
+/** La sección para la ficha: la que ya tiene ese producto o, si es nuevo, la sugerida. */
+const sectionFor = (name, suggest) => (hasSection(name) ? sectionOf(name) : suggest && name.trim() ? suggestSection(name) : '');
+
+/** { nombre: sección } */
+function setSections(map) {
+  patchNow(Object.fromEntries(Object.entries(map).map(([name, s]) => [`sections.${artKey(name)}`, s])));
+}
+
+/** "Fideos dedalitos" dentro de Fideos → "Dedalitos" (si lo que queda se entiende solo). */
+function nameInSection(name, section) {
+  const word = norm(section).split(' ')[0];
+  const [first, ...rest] = name.trim().split(/\s+/);
+  const same = norm(first) === word || `${norm(first)}s` === word;
+  if (!same || !rest.length || /^(de|del|con|sin|a|al|en|para|y|\d.*)$/.test(norm(rest[0]))) return name;
+  const out = rest.join(' ');
+  return out.charAt(0).toUpperCase() + out.slice(1);
+}
+
+/** Título de una fila de la sección. Si el producto se llama como la sección (Gaseosas · Pepsi Black), la marca. */
+const titleInSection = (p, section) => (p.brand && norm(p.name) === norm(section) ? p.brand : nameInSection(p.name, section));
+
+/** Categoría donde se muestra un producto: la de su sección, para que la sección no quede partida. */
+function shownCategory(name) {
+  const s = sectionOf(name);
+  return familyCategory(s ? catalog().filter((c) => sectionOf(c.name) === s).sort(byUsual) : siblingsOf(name));
+}
+
+/** Junta los productos de una misma sección (desde dos) y ordena todo de la A a la Z. */
+function sectionBlocks(fams, nameOf) {
+  const m = new Map();
+  for (const f of fams) {
+    const s = sectionOf(nameOf(f));
+    const k = s ? `s|${norm(s)}` : `p|${norm(nameOf(f))}`;
+    if (!m.has(k)) m.set(k, { section: s, fams: [] });
+    m.get(k).fams.push(f);
+  }
+  return [...m.values()]
+    .map((b) => (b.fams.length > 1 ? b : { ...b, section: '' }))
+    .map((b) => ({ ...b, label: b.section || nameOf(b.fams[0]) }))
+    .sort((a, b) => a.label.localeCompare(b.label, 'es'));
+}
+
+function sectionInput(value, label = 'Sección') {
+  fillSectionList();
+  return h('input', { value, autocomplete: 'off', placeholder: 'Sin sección', 'aria-label': label, list: 'section-list' });
+}
+function fillSectionList() {
+  const all = [...new Set([...sectionsInUse(), ...SECTION_WORDS.map(([s]) => s)])];
+  $('#section-list').replaceChildren(...all.map((s) => h('option', { value: s })));
+}
+
+/** Encabezado de una sección en Productos. Tocarlo le cambia el nombre. */
+function sectionBand(section, n) {
+  return h('div', { class: 'row section-band' },
+    h('button', { class: 'row-main', 'aria-label': `Cambiar el nombre de la sección ${section}`, onclick: () => renameSection(section) },
+      h('span', { class: 'row-title' }, section), h('span', { class: 'row-sub' }, `${n} tipos`)),
+    h('span', { class: 'muted', 'aria-hidden': 'true' }, icon('edit', 16)));
+}
+
+async function renameSection(section) {
+  const names = familiesOf(catalog()).map((f) => f[0].name).filter((n) => sectionOf(n) === section);
+  const next = await ask({
+    title: `Sección ${section}`, input: { value: section, placeholder: 'Sin sección' }, ok: 'Guardar',
+    text: `Se cambia en ${names.length} producto${names.length === 1 ? '' : 's'}. Si ya existe otra con ese nombre, se unen. Dejalo vacío para sacar la sección (los productos no se borran).`,
+  });
+  if (next == null) return;
+  // Si solo cambian mayúsculas o acentos, vale lo escrito.
+  const to = norm(next) === norm(section) ? next.trim() : sectionName(next);
+  if (to === section) return;
+  setSections(Object.fromEntries(names.map((n) => [n, to])));
+  toast(to ? `Sección: ${to}` : `Se sacó la sección ${section}`);
+}
+
+/** Tipo de gaseosa según la marca. Los que tienen strip se sacan de la marca (Schweppes Tónica → Schweppes). */
+const SODA_TYPES = [
+  ['Tónica', /(^|\s)t[oó]nica(?=\s|$)/i, true], ['Pomelo', /(^|\s)pomelo(?=\s|$)/i, true],
+  ['Cola', /^(coca|pepsi)/i], ['Lima limón', /^(7 ?up|seven ?up|sprite)/i], ['Naranja', /^(fanta|mirinda)/i],
+  ['Tónica', /^(paso de los toros)$/i],
+];
+/** Marcas que suelen quedar escritas en el nombre (Café Cabrales). */
+const BRANDS_IN_NAME = /\s(cabrales|la virginia|la morenita|royal|knorr|maggi|playadito|taragüi)(?=\s|$)/i;
+const SIZE_IN_NAME = /\s(\d+(?:[.,]\d+)?\s?(?:l|lt|lts|ml|cc|g|gr|kg))\.?$/i;
+const upper1 = (t) => t.charAt(0).toUpperCase() + t.slice(1);
+
+/**
+ * Fichas con los niveles mezclados: el tipo escrito en la marca, o la marca o el tamaño en el nombre.
+ *   Aderezos · "Mostaza Natura" → Mostaza · Natura;  Gaseosas · "Schweppes Tónica" → Tónica · Schweppes;
+ *   "Coca Cola Zero 1.5 L" → Cola · Coca Cola Zero · 1.5 L;  "Café Cabrales" → Café · Cabrales.
+ * Devuelve { name, brand, size?, section } o null si no hay nada para separar.
+ */
+function splitOf(c) {
+  const brand = (c.brand || '').trim();
+  const rule = SECTION_WORDS.find(([s]) => norm(s) === norm(c.name));
+  const soda = (text) => {
+    const t = SODA_TYPES.find(([, re]) => re.test(text));
+    return t && { name: t[0], brand: (t[2] ? text.replace(t[1], ' ') : text).replace(/\s+/g, ' ').trim(), section: 'Gaseosas' };
+  };
+  if (rule) {
+    if (rule[0] === 'Gaseosas') return soda(brand) || null;
+    const m = rule[1].exec(norm(brand));
+    if (!m || m.index || m[1]) return null;
+    const words = brand.split(/\s+/);
+    const n = m[2].split(' ').length;
+    const name = words.slice(0, n).join(' ');
+    return norm(name) === norm(c.name) ? null : { name: upper1(name), brand: words.slice(n).join(' '), section: rule[0] };
+  }
+  const size = SIZE_IN_NAME.exec(c.name)?.[1];
+  const name = size ? c.name.replace(SIZE_IN_NAME, '').trim() : c.name;
+  const extra = size && !c.size ? { size } : {};
+  const known = !brand && BRANDS_IN_NAME.exec(name);
+  const x = (!brand || norm(name).startsWith(norm(brand))) && soda(name);
+  if (x && norm(x.name) !== norm(name) && x.brand) return { ...x, ...extra };
+  if (known) return { name: upper1(name.replace(BRANDS_IN_NAME, '').trim()), brand: upper1(known[1]), ...extra, section: suggestSection(name) };
+  // El tamaño solo se saca del nombre si no contradice al que ya tiene la ficha.
+  return size && (!c.size || norm(c.size).replace(/\s/g, '') === norm(size).replace(/\s/g, '')) ? { name, brand, ...extra, section: suggestSection(name) } : null;
+}
+
+/** Se ofrece ordenar mientras no haya ninguna sección; después queda el botón Secciones en Productos. */
+const offerSections = () => !sectionsInUse().length && catalog().length > 1;
+
+function sectionsBox() {
+  return h('div', { class: 'fix-box' },
+    h('div', {},
+      h('b', {}, 'Podés ordenar los productos en secciones'),
+      h('small', {}, 'Por ejemplo, todos los fideos juntos dentro de Fideos. Hay sugerencias, pero elegís vos.')),
+    h('button', { class: 'btn', onclick: openSections }, 'Ordenar'));
+}
+
+/**
+ * Todos los productos con su sección, para acomodarlos en una sola pantalla. Arranca con lo que
+ * ya está cargado: las sugerencias se aplican de a una (o todas) y solo se guarda lo que cambió.
+ */
+function openSections() {
+  const rows = [];
+  for (const f of familiesOf(catalog())) {
+    const name = f[0].name;
+    const section = sectionOf(name);
+    const splits = f.filter(splitOf);
+    for (const c of splits) rows.push({ c, name, section, hint: splitOf(c) });
+    const rest = f.filter((c) => !splits.includes(c));
+    if (!rest.length) continue;
+    const sug = section ? '' : suggestSection(name);
+    rows.push({ name, section, hint: sug ? { section: sug } : null, brands: [...new Set(rest.map((c) => c.brand).filter(Boolean))].join(', ') });
+  }
+  // Lo que iría junto, junto (aunque todavía no tenga sección).
+  const near = (r) => r.section || r.hint?.section || '';
+  rows.sort((a, b) => Number(!near(a)) - Number(!near(b)) || near(a).localeCompare(near(b), 'es') || a.name.localeCompare(b.name, 'es'));
+
+  const dlg = h('dialog', { class: 'ask sections-sheet' });
+  const close = () => { if (dlg.open) dlg.close(); dlg.remove(); };
+  const apply = (r) => {
+    if (!r.hint || r.used) return;
+    r.used = true;
+    r.secIn.value = r.hint.section;
+    if (r.c) { r.nameIn.value = r.hint.name; r.brandIn.value = r.hint.brand; }
+    r.hintEl.remove();
+  };
+  const rowEl = (r) => {
+    r.secIn = sectionInput(r.section, `Sección de ${[r.name, r.c?.brand].filter(Boolean).join(' ')}`);
+    const x = r.hint;
+    r.hintEl = x ? h('button', { type: 'button', class: 'link small sec-hint', onclick: () => apply(r) },
+      `Usar ${r.c ? [x.section, x.name, x.brand, x.size].filter(Boolean).join(' → ') : x.section}`) : null;
+    if (!r.c) {
+      return h('div', { class: 'sec-row' },
+        h('div', { class: 'row-main' }, h('div', { class: 'row-title' }, r.name), r.brands ? h('div', { class: 'row-sub' }, r.brands) : null, r.hintEl),
+        r.secIn);
+    }
+    r.nameIn = h('input', { value: r.name, autocomplete: 'off', placeholder: 'Tipo' });
+    r.brandIn = h('input', { value: r.c.brand || '', autocomplete: 'off', placeholder: 'Sin marca' });
+    return h('div', { class: 'sec-row split' },
+      h('div', { class: 'row-main' }, h('div', { class: 'row-title' }, [r.name, r.c.brand].filter(Boolean).join(' · ')),
+        packLabel(r.c) ? h('div', { class: 'row-sub' }, packLabel(r.c)) : null, r.hintEl,
+        h('div', { class: 'sec-split' },
+          h('label', {}, 'Sección', r.secIn), h('label', {}, 'Tipo', r.nameIn), h('label', {}, 'Marca', r.brandIn))));
+  };
+
+  const save = (e) => {
+    e.preventDefault();
+    const empty = rows.find((r) => r.nameIn && !r.nameIn.value.trim());
+    if (empty) { empty.nameIn.focus(); return toast('Falta el tipo de producto.'); }
+    close();
+    const map = {};
+    const split = new Set();
+    let changed = 0;
+    let failed = 0;
+    for (const r of rows) {
+      const section = sectionName(r.secIn.value);
+      const name = r.c ? r.nameIn.value.trim() : r.name;
+      const brand = r.c ? r.brandIn.value.trim() : '';
+      const size = r.used && r.hint.size;
+      if (r.c && (name !== r.name || brand !== (r.c.brand || '') || size)) {
+        if (!rekeyProduct(r.c.key, { name, brand, ...(size ? { size } : {}) })) { failed++; continue; }
+        if (section) map[name] = section;
+        split.add(name);
+        changed++;
+      } else if (section !== r.section) { map[r.name] = section; changed++; }
+    }
+    if (Object.keys(map).length) setSections(map);
+    // Al separar, un tipo puede juntar marcas de distintas categorías: queda una sola.
+    for (const name of split) {
+      const sibs = siblingsOf(name);
+      if (sibs.length) setFamilyCategory(sibs, familyCategory(sibs));
+    }
+    if (!failed) toast(changed ? `Listo: ${changed} cambio${changed > 1 ? 's' : ''}` : 'Sin cambios'); // si algo falló, queda a la vista ese aviso
+  };
+
+  const nHints = rows.filter((r) => r.hint).length;
+  dlg.append(h('form', { class: 'sheet', novalidate: true, onsubmit: save },
+    h('div', { class: 'sheet-head' }, h('h2', {}, 'Ordenar en secciones'),
+      h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Cerrar', onclick: close }, icon('x'))),
+    h('p', { class: 'ask-text' }, 'Escribí o elegí la sección de cada producto. Las sugerencias se aplican solo si las tocás, y nada cambia hasta que guardes.'),
+    nHints ? h('button', { type: 'button', class: 'link small', style: 'justify-self:start', onclick: (e) => { rows.forEach(apply); e.target.remove(); } }, `Usar las ${nHints} sugerencias`) : null,
+    h('div', { class: 'sec-list' }, ...rows.map(rowEl)),
+    h('div', { class: 'sheet-foot' },
+      h('button', { type: 'button', class: 'btn ghost', onclick: close }, 'Cancelar'),
+      h('button', { type: 'submit', class: 'btn primary' }, 'Guardar'))));
+  // Sin cerrar al tocar afuera: se perdería lo que se estuvo acomodando.
+  dlg.addEventListener('cancel', (e) => { e.preventDefault(); close(); });
   document.body.append(dlg);
   dlg.showModal();
 }
@@ -2279,7 +2612,7 @@ function applyTheme() {
 }
 
 function exportCSV() {
-  const cols = [['name', 'Producto'], ['brand', 'Marca'], ['pack', 'Envase'], ['quantity', 'Cantidad'], ['unit', 'Unidad'], ['location', 'Ubicación'],
+  const cols = [['section', 'Sección'], ['name', 'Producto'], ['brand', 'Marca'], ['pack', 'Envase'], ['quantity', 'Cantidad'], ['unit', 'Unidad'], ['location', 'Ubicación'],
     ['category', 'Categoría'], ['expiry', 'Vencimiento'], ['minStock', 'Stock mínimo'], ['open', 'Abierto'], ['notes', 'Notas']];
   const cell = (v) => {
     let s = v == null ? '' : String(v);
@@ -2289,6 +2622,7 @@ function exportCSV() {
   const rows = [...state.products].sort((a, b) => a.name.localeCompare(b.name, 'es')).map((p) => cols.map(([k]) =>
     cell(k === 'quantity' || k === 'minStock' ? String(p[k] ?? '').replace('.', ',') : k === 'expiry' && p.expiry ? fmtDate(p.expiry)
       : k === 'open' ? (isOpen(p) ? [fmtDate(p.open.at), p.open.loc].filter(Boolean).join(' en ') : '')
+      : k === 'section' ? sectionOf(p.name)
       : k === 'pack' ? packLabel(entryOf(p)) : p[k])).join(';'));
   const csv = '﻿' + [cols.map((c) => c[1]).join(';'), ...rows].join('\r\n');
   const a = h('a', { href: URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' })), download: `despensa-${toISO(new Date())}.csv` });
@@ -2439,7 +2773,7 @@ function renderPicker() {
   const raw = $('#pick-q').value.trim();
   const q = norm(raw);
   const matches = catalog()
-    .filter((c) => !q || norm(c.name).includes(q) || norm(c.brand).includes(q))
+    .filter((c) => !q || norm(`${c.name} ${c.brand || ''} ${sectionOf(c.name)}`).includes(q))
     .sort((a, b) => (q ? Number(!norm(a.name).startsWith(q)) - Number(!norm(b.name).startsWith(q)) : 0) || byUsual(a, b))
     .slice(0, 40);
   const exact = matches.some((c) => norm(c.name) === q);
@@ -2763,6 +3097,11 @@ function openProductEditor(c, prefill = {}, note = '', opts = {}) {
   fillUnitSelect(f.elements.unit, isBulkPack(v.pack) ? BULK_UNITS : Object.keys(UNITS), v.unit);
   for (const k of ['name', 'brand', 'pack', 'size', 'barcode', 'notes', 'location', 'category']) f.elements[k].value = v[k] ?? '';
 
+  // La sección es del producto (nombre): se completa sola con la que ya tiene o la sugerida.
+  f.elements.section.value = sectionFor(v.name, !c);
+  f.elements.section.dataset.auto = f.elements.section.value;
+  fillSectionList();
+
   const brands = [...new Set([...state.products, ...catalog()].map((x) => x.brand).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'es'));
   $('#brand-list').replaceChildren(...brands.map((b) => h('option', { value: b })));
   const packs = [...new Set([...PACKS, ...catalog().map((x) => x.pack).filter(Boolean)])];
@@ -2808,6 +3147,9 @@ function syncProductForm() {
   const f = $('#product-form');
   syncBulkFields();
   renderPhotoEdit();
+  // Mientras no se la toque, la sección sigue al nombre.
+  const sec = f.elements.section;
+  if (sec.value === sec.dataset.auto && document.activeElement !== sec) sec.value = sec.dataset.auto = sectionFor(f.elements.name.value, !state.prodKey);
   const v = (k) => f.elements[k].value.trim();
   const pres = { pack: v('pack'), size: isBulkPack(v('pack')) ? '' : v('size') };
   const clash = v('name') && sameVariant(v('name'), v('brand'), pres, state.prodKey, true);
@@ -2851,6 +3193,8 @@ function submitProduct(e) {
     key = rekeyProduct(oldKey, data, { photo: false, strict: true }) || oldKey;
   }
   applyPhotoDraft(key, oldKey);
+  const section = sectionName(val('section'));
+  if (section !== sectionOf(name) || !oldKey) setSections({ [name]: section });
   // La categoría es del producto: la toman todas sus marcas y presentaciones.
   const recat = setFamilyCategory(siblingsOf(name).filter((c) => c.key !== oldKey && c.key !== key), data.category);
   const ckey = ckeyFor(key, data.name, data.brand) || '';
